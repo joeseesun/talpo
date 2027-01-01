@@ -19,11 +19,14 @@ pub struct AppConfig {
     pub dictation_lang: str = "zh"
     pub paste_mode: str = "auto"
     pub hotkey_trigger: str = "right_option"
+    pub translate_hotkey: str = "opt_shift_space"
     pub hold_preset_ms: u64 = 800
     pub quick_button: str = "side"
     pub flick_enabled: bool = true
     pub launch_at_login: bool = false
     pub haptics_enabled: bool = true
+    pub sound_enabled: bool = true
+    pub mute_during_record: bool = false
     pub proxy: str = ""
 
     // Unlockable Logo
@@ -224,4 +227,16 @@ test "comic icon unlocks after three dictations" {
     assert(record_dictation_complete(mut cfg))
     assert(cfg.comic_unlocked)
     assert(!record_dictation_complete(mut cfg))
+}
+
+test "legacy config json decodes with defaults for new fields" {
+    let legacy = "{\"enabled\":true,\"dictation_lang\":\"en\",\"paste_mode\":\"auto\",\"hotkey_trigger\":\"right_option\",\"hold_preset_ms\":800,\"quick_button\":\"side\",\"flick_enabled\":true,\"launch_at_login\":false,\"haptics_enabled\":true,\"proxy\":\"\",\"active_icon\":\"default\",\"comic_unlocked\":false,\"dictation_count\":2,\"default_provider\":\"anthropic\",\"default_model\":\"claude-sonnet-4-5\",\"cli_max_concurrency\":3,\"providers\":[],\"asr_mode\":\"cloud\",\"asr_provider\":\"deepseek\",\"asr_model\":\"asr\",\"asr_workspace\":\"\",\"asr_terms\":\"Voco\",\"asr_proofread\":false,\"asr_proofread_provider\":\"deepseek\",\"tts_engine\":\"deepseek\",\"tts_voice\":\"stella\",\"tts_model\":\"\",\"tts_base_url\":\"\",\"tts_rate\":1.0}"
+    let decoded = decode_json(legacy)
+    assert(decoded.dictation_lang == "en")
+    assert(decoded.default_provider == "anthropic")
+    assert(decoded.asr_mode == "cloud")
+    assert(decoded.dictation_count == 2)
+    assert(decoded.translate_hotkey == "opt_shift_space")
+    assert(decoded.sound_enabled)
+    assert(!decoded.mute_during_record)
 }

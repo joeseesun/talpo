@@ -143,31 +143,65 @@ fn tab_btn(mut v: ui.View<voco.Msg>, key: str, label: str, active: bool, move ms
     v.button_box(key, label, .Fill, .Fixed(28.0), st, move msg)
 }
 
-fn trigger_hint(cfg: voco.config.AppConfig) -> str {
-    let parts: Vec<str> = []
-    match cfg.hotkey_trigger {
-        "right_option" => parts.push("按住右 ⌥")
-        "right_command" => parts.push("按住右 ⌘")
-        "fn" => parts.push("按住 Fn")
-        _ => ()
+fn hotkey_display(hk: str) -> str {
+    match hk {
+        "right_option" => "右 ⌥"
+        "left_option" => "左 ⌥"
+        "right_command" => "右 ⌘"
+        "fn" => "Fn"
+        "right_control" => "右 ⌃"
+        "opt_space" => "⌥ Space"
+        "ctrl_space" => "⌃ Space"
+        _ => ""
     }
+}
+
+fn is_combo_hotkey(hk: str) -> bool {
+    hk == "opt_space" || hk == "ctrl_space"
+}
+
+fn translate_hotkey_display(thk: str) -> str {
+    match thk {
+        "opt_shift_space" => "⌥⇧Space"
+        "ctrl_shift_t" => "⌃⇧T"
+        _ => ""
+    }
+}
+
+fn trigger_hint(cfg: voco.config.AppConfig) -> str {
+    let hk_lbl = hotkey_display(cfg.hotkey_trigger)
+    let end = if cfg.paste_mode == "auto" { "松开自动粘贴" } else { "松开点击粘贴" }
+    let lines: Vec<str> = []
+    if !hk_lbl.is_empty() {
+        if is_combo_hotkey(cfg.hotkey_trigger) {
+            lines.push("短按 ${hk_lbl} 持续录音，长按说话${end}")
+        } else {
+            lines.push("按住 ${hk_lbl} 说话${end}，双击 ${hk_lbl} 持续录音")
+        }
+    }
+    let mparts: Vec<str> = []
     match cfg.quick_button {
-        "side" => parts.push("侧键")
-        "middle" => parts.push("中键")
+        "side" => mparts.push("侧键")
+        "middle" => mparts.push("中键")
         _ => ()
     }
     if cfg.hold_preset_ms > 0 {
         let sec = if cfg.hold_preset_ms == 500 { "0.5s" }
             else if cfg.hold_preset_ms == 800 { "0.8s" }
             else { "1.5s" }
-        parts.push("左键长按 ${sec}")
+        mparts.push("左键长按 ${sec}")
     }
-    if parts.is_empty() {
+    let thk = translate_hotkey_display(cfg.translate_hotkey)
+    if !mparts.is_empty() {
+        lines.push("鼠标：${std.text.join(mparts, " / ")}")
+    }
+    if !thk.is_empty() {
+        lines.push("快捷翻译：${thk}")
+    }
+    if lines.is_empty() {
         "请在「基础」开启至少一种触发方式"
     } else {
-        let joined = std.text.join(parts, " 或 ")
-        let end = if cfg.paste_mode == "auto" { "松开自动粘贴" } else { "松开后点击输入框粘贴" }
-        "${joined}说话，${end}。"
+        std.text.join(lines, " · ")
     }
 }
 
@@ -352,13 +386,38 @@ fn draw_basic_tab(s: voco.AppState, mut v: ui.View<voco.Msg>) {
                 pill_btn(mut v, "pm_auto", "自动粘贴", s.cfg.paste_mode == "auto", .SetPasteAuto(true))
                 pill_btn(mut v, "pm_click", "点击粘贴", s.cfg.paste_mode != "auto", .SetPasteAuto(false))
             }
-            v.row("hk_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            v.col("hk_col", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
                 v.text("hk_lbl", "键盘热键", muted_st)
-                v.spacer("hk_sp", .Fill, .Fixed(1.0))
-                pill_btn(mut v, "hk_0", "右 ⌥", s.cfg.hotkey_trigger == "right_option", .SetHotkey(0))
-                pill_btn(mut v, "hk_1", "右 ⌘", s.cfg.hotkey_trigger == "right_command", .SetHotkey(1))
-                pill_btn(mut v, "hk_2", "Fn", s.cfg.hotkey_trigger == "fn", .SetHotkey(2))
-                pill_btn(mut v, "hk_3", "关闭", s.cfg.hotkey_trigger == "off", .SetHotkey(3))
+                v.row("hk_r1", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    pill_btn(mut v, "hk_0", "右 ⌥", s.cfg.hotkey_trigger == "right_option", .SetHotkey(0))
+                    pill_btn(mut v, "hk_1", "左 ⌥", s.cfg.hotkey_trigger == "left_option", .SetHotkey(1))
+                    pill_btn(mut v, "hk_2", "右 ⌘", s.cfg.hotkey_trigger == "right_command", .SetHotkey(2))
+                    pill_btn(mut v, "hk_3", "Fn", s.cfg.hotkey_trigger == "fn", .SetHotkey(3))
+                    pill_btn(mut v, "hk_4", "右 ⌃", s.cfg.hotkey_trigger == "right_control", .SetHotkey(4))
+                }
+                v.row("hk_r2", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    pill_btn(mut v, "hk_5", "⌥ Space", s.cfg.hotkey_trigger == "opt_space", .SetHotkey(5))
+                    pill_btn(mut v, "hk_6", "⌃ Space", s.cfg.hotkey_trigger == "ctrl_space", .SetHotkey(6))
+                    pill_btn(mut v, "hk_7", "关闭", s.cfg.hotkey_trigger == "off", .SetHotkey(7))
+                }
+                let hk_desc = if s.cfg.hotkey_trigger == "off" {
+                    "已关闭键盘触发"
+                } else if is_combo_hotkey(s.cfg.hotkey_trigger) {
+                    "短按切换持续录音 · 长按说话松开粘贴 · Esc 取消"
+                } else {
+                    "按住说话松开粘贴 · 双击进入持续录音 · Esc 取消"
+                }
+                v.text("hk_hint", hk_desc, sub_st)
+            }
+            v.col("tr_hk_col", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                v.row("tr_hk_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    v.text("tr_hk_lbl", "快捷翻译", muted_st)
+                    v.spacer("tr_hk_sp", .Fill, .Fixed(1.0))
+                    pill_btn(mut v, "thk_0", "⌥⇧Space", s.cfg.translate_hotkey == "opt_shift_space", .SetTranslateHotkey(0))
+                    pill_btn(mut v, "thk_1", "⌃⇧T", s.cfg.translate_hotkey == "ctrl_shift_t", .SetTranslateHotkey(1))
+                    pill_btn(mut v, "thk_2", "关闭", s.cfg.translate_hotkey == "off", .SetTranslateHotkey(2))
+                }
+                v.text("tr_hk_hint", "选中文本一键翻译，未选中时直接语音直译", sub_st)
             }
             v.row("hl_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
                 v.text("hl_lbl", "左键长按", muted_st)
@@ -394,6 +453,16 @@ fn draw_basic_tab(s: voco.AppState, mut v: ui.View<voco.Msg>) {
                 v.text("hp_lbl", "触感反馈", muted_st)
                 v.spacer("hp_sp", .Fill, .Fixed(1.0))
                 pill_btn(mut v, "hp_tog", if s.cfg.haptics_enabled { "已开启" } else { "已关闭" }, s.cfg.haptics_enabled, .ToggleHaptics)
+            }
+            v.row("snd_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.text("snd_lbl", "提示音", muted_st)
+                v.spacer("snd_sp", .Fill, .Fixed(1.0))
+                pill_btn(mut v, "snd_tog", if s.cfg.sound_enabled { "已开启" } else { "已关闭" }, s.cfg.sound_enabled, .ToggleSound)
+            }
+            v.row("mute_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.text("mute_lbl", "录音时静音媒体", muted_st)
+                v.spacer("mute_sp", .Fill, .Fixed(1.0))
+                pill_btn(mut v, "mute_tog", if s.cfg.mute_during_record { "已开启" } else { "已关闭" }, s.cfg.mute_during_record, .ToggleMuteDuringRecord)
             }
             v.col("px_col", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
                 v.text("px_lbl", "网络代理（留空跟随系统）", muted_st)
@@ -640,8 +709,8 @@ fn draw_voice_tab(s: voco.AppState, mut v: ui.View<voco.Msg>) {
                         v.spacer("sv_sp", .Fill, .Fixed(1.0))
                         v.text("sv_stat", if s.sv_ready { "已就绪" } else { "Apple 实时" }, if s.sv_ready { ok_st } else { muted_st })
                     }
-                    v.text("term_lbl", "个人热词（逗号分隔）", sub_st)
-                    v.field("asr_terms", "Voco, DeepSeek, Figma", s.edit_asr_terms, ui.FieldSpec { style: fld_st, h: .Fixed(32.0) }) { move val =>
+                    v.text("term_lbl", "个人词库（支持「错词->正确词」替换，逗号分隔）", sub_st)
+                    v.field("asr_terms", "Voco, DeepSeek, 沃克->Voco", s.edit_asr_terms, ui.FieldSpec { style: fld_st, h: .Fixed(32.0) }) { move val =>
                         .EditField { field: .AsrTerms, value: move val }
                     }
                     v.row("pr_row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>

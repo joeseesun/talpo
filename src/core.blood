@@ -7,9 +7,10 @@ pub const HOLD_JITTER_PT: f64 = 9.0
 pub const FLICK_ENTER_PT: f64 = 52.0
 pub const FLICK_EXIT_PT: f64 = 36.0
 
-pub const HOTKEY_HOLD_DELAY_SEC: f64 = 0.14
-pub const HOTKEY_DOUBLE_TAP_SEC: f64 = 0.36
+pub const HOTKEY_HOLD_DELAY_SEC: f64 = 0.22
+pub const HOTKEY_DOUBLE_TAP_SEC: f64 = 0.42
 pub const HOTKEY_MAX_TAP_SEC: f64 = 0.28
+pub const COMBO_HOLD_THRESHOLD_SEC: f64 = 0.35
 
 pub const PASTE_CLICK_TOLERANCE_PT: f64 = 6.0
 pub const HISTORY_MAX_ENTRIES: u64 = 10
@@ -199,6 +200,26 @@ pub fn HotkeyGesture.reset(mut g: HotkeyGesture) {
 }
 
 @derive(Copy)
+pub struct ComboHotkeyGesture {
+    pub active: bool = false
+    pub down_at: f64 = 0.0
+}
+
+pub fn ComboHotkeyGesture.down(mut g: ComboHotkeyGesture, t: f64) {
+    g.active = true
+    g.down_at = t
+}
+
+/// Returns true if held >= COMBO_HOLD_THRESHOLD_SEC (finish on release),
+/// false if tapped briefly (stay in continuous locked mode).
+pub fn ComboHotkeyGesture.up(mut g: ComboHotkeyGesture, t: f64) -> bool {
+    let was_active = g.active
+    let start = g.down_at
+    g.active = false
+    was_active && (t - start) >= COMBO_HOLD_THRESHOLD_SEC
+}
+
+@derive(Copy)
 pub struct PasteClick {
     pub active: bool = false
     pub start_x: f64 = 0.0
@@ -380,13 +401,68 @@ pub fn history_title(text: str) -> str {
     }
 }
 
+pub struct VocabReplacement {
+    pub wrong: str
+    pub right: str
+}
+
+fn split_vocab_arrow(entry: str) -> Option<(str, str)> {
+    let seps: Vec<str> = ["->", "=>", "→"]
+    for i in 0..seps.len() {
+        let sep = seps[i]
+        try {
+            let idx = entry.find(sep)?
+            let wrong = entry[0..idx].trim().clone()
+            let right = entry[idx + sep.len()..entry.len()].trim().clone()
+            if !wrong.is_empty() && !right.is_empty() {
+                return .Some((wrong, right))
+            }
+        } catch { NotFound {} => () }
+    }
+    .None
+}
+
+/// Parses "wrong->right", "wrong=>right", or "wrong→right" replacement rules up to 60 entries.
+pub fn parse_vocab_replacements(raw: str) -> Vec<VocabReplacement> {
+    let out: Vec<VocabReplacement> = []
+    let normalized = raw.replace("，", ",").replace("\n", ",")
+    let parts = normalized.split(",")
+    for i in 0..parts.len() {
+        let entry = parts[i].trim()
+        if entry.is_empty() || entry.len() > 160 { continue }
+        if split_vocab_arrow(entry) is .Some((wrong, right)) {
+            out.push(VocabReplacement { wrong, right })
+            if out.len() >= 60 { break }
+        }
+    }
+    move out
+}
+
+pub fn apply_vocab_replacements(text: str, rules: Vec<VocabReplacement>) -> str {
+    let out = text.clone()
+    for i in 0..rules.len() {
+        let r = rules[i]
+        if !r.wrong.is_empty() {
+            out = out.replace(r.wrong, r.right)
+        }
+    }
+    out
+}
+
 /// Splits comma/fullwidth-comma/newline separated vocabulary up to 60 unique entries.
+/// For "wrong->right" entries, adds the right-hand side as a hotword.
 pub fn parse_vocabulary(raw: str) -> Vec<str> {
     let out: Vec<str> = []
     let normalized = raw.replace("，", ",").replace("\n", ",")
     let parts = normalized.split(",")
     for i in 0..parts.len() {
-        let term = parts[i].trim()
+        let raw_entry = parts[i].trim()
+        if raw_entry.is_empty() || raw_entry.len() > 160 { continue }
+        let term = if split_vocab_arrow(raw_entry) is .Some((_, right)) {
+            right
+        } else {
+            raw_entry.clone()
+        }
         if term.is_empty() || term.len() > 96 { continue }
         let dup = false
         for j in 0..out.len() {
@@ -529,14 +605,22 @@ test "flick detector hysteresis and directions" {
 test "hotkey hold and double tap lock" {
     let g = HotkeyGesture {}
     assert(g.key_down(1.0) == .Arm)
-    assert(!g.should_trigger_hold(1.1))
-    assert(g.should_trigger_hold(1.2))
+    assert(!g.should_trigger_hold(1.18))
+    assert(g.should_trigger_hold(1.25))
     g.key_up(1.15, false)
-    assert(g.key_down(1.3) == .DoubleTapLock)
+    assert(g.key_down(1.50) == .DoubleTapLock)
     g.reset()
     assert(g.key_down(2.0) == .Arm)
     g.cancel_chord()
     assert(!g.should_trigger_hold(2.5))
+}
+
+test "combo hotkey short tap locks and hold finishes" {
+    let c = ComboHotkeyGesture {}
+    c.down(1.0)
+    assert(!c.up(1.2))
+    c.down(2.0)
+    assert(c.up(2.4))
 }
 
 test "transcript overlap merge and cjk punctuation" {
@@ -560,7 +644,10 @@ test "history dedupes and caps at 10" {
 }
 
 test "vocabulary parsing and latin spelling" {
-    let terms = parse_vocabulary("Voco，deepseek, Figma\nVoco, GitHub")
+    let terms = parse_vocabulary("Voco，deepseek, Figma\nVoco, GitHub, 语音工具->Voco")
     assert(terms.len() == 4)
     assert(apply_local_spelling("using voco and fiigma", terms) == "using Voco and Figma")
+    let rules = parse_vocab_replacements("沃克->Voco, 迪普赛克=>DeepSeek，菲格玛→Figma")
+    assert(rules.len() == 3)
+    assert(apply_vocab_replacements("我正在用沃克和迪普赛克做菲格玛设计", rules) == "我正在用Voco和DeepSeek做Figma设计")
 }

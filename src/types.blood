@@ -47,11 +47,14 @@ pub enum Msg {
     SetLang(u64)
     SetPasteAuto(bool)
     SetHotkey(u64)
+    SetTranslateHotkey(u64)
     SetHoldMs(u64)
     SetQuickBtn(u64)
     ToggleFlick
     ToggleLaunchLogin
     ToggleHaptics
+    ToggleSound
+    ToggleMuteDuringRecord
     SaveProxy
 
     // Icons

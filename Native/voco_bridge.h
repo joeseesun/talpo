@@ -24,6 +24,7 @@ extern "C" {
 #define VOCO_EV_TTS_DONE        12
 #define VOCO_EV_PERMS_CHANGED   13
 #define VOCO_EV_CLEAR_HISTORY   14
+#define VOCO_EV_SET_HOTKEY      15
 
 // SenseVoice local ASR wrapper (native/voco_asr.c)
 const void *voco_asr_open(const char *model_path, const char *tokens_path, const char *language);
@@ -32,7 +33,7 @@ void voco_asr_close(const void *handle);
 
 // Runtime lifecycle
 int32_t voco_mac_ping(void);
-void voco_init_runtime(void);
+void voco_init_runtime(uint64_t ui_host);
 void voco_shutdown_runtime(void);
 void voco_request_quit(void);
 int32_t voco_should_quit(void);
@@ -43,11 +44,14 @@ void voco_sync_config(
     int32_t enabled,
     const char *lang_code,
     int32_t auto_paste,
-    int32_t hotkey_mode,     // 0=right_option, 1=right_command, 2=fn, 3=off
-    int32_t hold_ms,         // 0=off, 500, 800, 1500
-    int32_t quick_button,    // 0=side, 1=middle, 2=off
+    int32_t hotkey_mode,      // 0=right_option, 1=left_option, 2=right_command, 3=fn, 4=right_control, 5=opt_space, 6=ctrl_space, 7=off
+    int32_t translate_hotkey, // 0=opt_shift_space, 1=ctrl_shift_t, 2=off
+    int32_t hold_ms,          // 0=off, 500, 800, 1500
+    int32_t quick_button,     // 0=side, 1=middle, 2=off
     int32_t flick_enabled,
     int32_t haptics_enabled,
+    int32_t sound_enabled,
+    int32_t mute_during_record,
     int32_t cloud_asr_active,
     const char *vocab_csv,
     const char *proxy_url

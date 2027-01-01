@@ -37,6 +37,41 @@ static VocoQueuedEvent g_ev_buf[VOCO_EV_CAP];
 static int g_ev_head = 0;
 static int g_ev_tail = 0;
 
+// External Blood UI wakeup symbol (kind 1 = UI_EV_TICK)
+extern uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
+static uint64_t g_ui_host = 0;
+static BOOL g_first_tick_seen = NO;
+
+static void voco_diag(NSString *msg) {
+    static dispatch_queue_t q = nil;
+    if (!q) q = dispatch_queue_create("ai.qiaomu.voco.diag", DISPATCH_QUEUE_SERIAL);
+    NSString *stamp = [[NSDate date] description];
+    NSString *line = [NSString stringWithFormat:@"[%@] %@\n", stamp, msg];
+    dispatch_async(q, ^{
+        NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/voco.log"];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        [fm createDirectoryAtPath:[path stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+        NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
+        if (!data) return;
+        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+        if ([attrs fileSize] > 512 * 1024) {
+            [data writeToFile:path atomically:YES];
+            return;
+        }
+        if ([fm fileExistsAtPath:path]) {
+            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+            if (fh) { [fh seekToEndOfFile]; [fh writeData:data]; [fh closeFile]; return; }
+        }
+        [data writeToFile:path atomically:YES];
+    });
+}
+
+static void voco_wake_ui(void) {
+    if (g_ui_host != 0) {
+        blood_ui_post_event(g_ui_host, 1u, 0u, 0, 0);
+    }
+}
+
 static void voco_push_event(int32_t kind, const char *a, const char *b, int32_t int_val) {
     if (!g_ev_lock) g_ev_lock = [[NSLock alloc] init];
     [g_ev_lock lock];
@@ -54,9 +89,11 @@ static void voco_push_event(int32_t kind, const char *a, const char *b, int32_t 
     g_ev_buf[g_ev_head].str_b = b ? strdup(b) : NULL;
     g_ev_head = next;
     [g_ev_lock unlock];
+    voco_wake_ui();
 }
 
 int32_t voco_poll_event(char *out_a, int32_t cap_a, char *out_b, int32_t cap_b, int32_t *out_int) {
+    g_first_tick_seen = YES;
     if (out_int) *out_int = 0;
     if (out_a && cap_a > 0) out_a[0] = '\0';
     if (out_b && cap_b > 0) out_b[0] = '\0';
@@ -71,6 +108,9 @@ int32_t voco_poll_event(char *out_a, int32_t cap_a, char *out_b, int32_t cap_b, 
     g_ev_buf[g_ev_tail].str_b = NULL;
     g_ev_tail = (g_ev_tail + 1) % VOCO_EV_CAP;
     [g_ev_lock unlock];
+    if (ev.kind == VOCO_EV_AI_REQUEST || ev.kind == VOCO_EV_CLOUD_ASR_REQ || ev.kind == VOCO_EV_TRANSCRIPT) {
+        voco_diag([NSString stringWithFormat:@"POLL kind=%d int=%d", ev.kind, ev.int_val]);
+    }
     if (out_int) *out_int = ev.int_val;
     if (ev.str_a && out_a && cap_a > 1) {
         size_t len = strlen(ev.str_a);
@@ -96,11 +136,14 @@ static BOOL g_quitting = NO;
 static BOOL g_close_hook_installed = NO;
 static BOOL g_enabled = YES;
 static BOOL g_auto_paste = YES;
-static int32_t g_hotkey_mode = 0;   // 0=R-Opt, 1=R-Cmd, 2=Fn, 3=off
+static int32_t g_hotkey_mode = 0;      // 0=R-Opt, 1=L-Opt, 2=R-Cmd, 3=Fn, 4=R-Ctrl, 5=Opt+Space, 6=Ctrl+Space, 7=off
+static int32_t g_translate_hotkey = 0; // 0=Opt+Shift+Space, 1=Ctrl+Shift+T, 2=off
 static int32_t g_hold_ms = 800;
-static int32_t g_quick_button = 0;  // 0=side, 1=middle, 2=off
+static int32_t g_quick_button = 0;     // 0=side, 1=middle, 2=off
 static BOOL g_flick_enabled = YES;
 static BOOL g_haptics_enabled = YES;
+static BOOL g_sound_enabled = YES;
+static BOOL g_mute_during_record = NO;
 static BOOL g_cloud_asr_active = NO;
 static NSString *g_lang_code = @"zh";
 static NSString *g_proxy_url = @"";
@@ -138,6 +181,58 @@ static NSColor *voco_hex(uint32_t hex, CGFloat alpha) {
 static void voco_haptic(NSHapticFeedbackPattern pattern) {
     if (!g_haptics_enabled) return;
     [[NSHapticFeedbackManager defaultPerformer] performFeedbackPattern:pattern performanceTime:NSHapticFeedbackPerformanceTimeNow];
+}
+
+static void voco_play_cue(NSString *name, float volume) {
+    if (!g_sound_enabled || !name.length) return;
+    dispatch_block_t work = ^{
+        NSSound *snd = [[NSSound soundNamed:name] copy];
+        if (!snd) return;
+        snd.volume = volume;
+        [snd play];
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
+}
+
+static AudioDeviceID voco_default_output_device(void) {
+    AudioDeviceID dev = kAudioObjectUnknown;
+    UInt32 size = sizeof(dev);
+    AudioObjectPropertyAddress addr = {
+        kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &size, &dev) != noErr) {
+        return kAudioObjectUnknown;
+    }
+    return dev;
+}
+
+static BOOL voco_get_output_mute(AudioDeviceID dev, UInt32 *out_muted) {
+    if (dev == kAudioObjectUnknown || !out_muted) return NO;
+    UInt32 muted = 0;
+    UInt32 size = sizeof(muted);
+    AudioObjectPropertyAddress addr = {
+        kAudioDevicePropertyMute,
+        kAudioDevicePropertyScopeOutput,
+        0
+    };
+    if (!AudioObjectHasProperty(dev, &addr)) return NO;
+    if (AudioObjectGetPropertyData(dev, &addr, 0, NULL, &size, &muted) != noErr) return NO;
+    *out_muted = muted;
+    return YES;
+}
+
+static void voco_set_output_mute(AudioDeviceID dev, UInt32 muted) {
+    if (dev == kAudioObjectUnknown) return;
+    AudioObjectPropertyAddress addr = {
+        kAudioDevicePropertyMute,
+        kAudioDevicePropertyScopeOutput,
+        0
+    };
+    if (!AudioObjectHasProperty(dev, &addr)) return;
+    AudioObjectSetPropertyData(dev, &addr, 0, NULL, sizeof(muted), &muted);
 }
 
 static NSString *voco_bundle_resources(void) {
@@ -240,6 +335,21 @@ static BOOL voco_is_protected_focused(pid_t pid) {
     BOOL p = voco_is_protected_ax(f);
     CFRelease(f);
     return p;
+}
+
+static NSMutableSet<NSNumber *> *g_ax_prepared = nil;
+
+static void voco_prepare_web_ax(pid_t pid) {
+    if (pid <= 0 || pid == getpid()) return;
+    if (!g_ax_prepared) g_ax_prepared = [NSMutableSet set];
+    NSNumber *key = @(pid);
+    if ([g_ax_prepared containsObject:key]) return;
+    [g_ax_prepared addObject:key];
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(app, 0.15);
+    AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+    AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+    CFRelease(app);
 }
 
 static NSString *voco_selected_text_ax(pid_t pid) {
@@ -492,7 +602,7 @@ typedef NS_ENUM(NSInteger, VocoBubbleMode) {
 - (void)toast:(NSString *)msg {
     [self showMode:VocoBubbleNotice title:msg body:@"" accent:nil];
     NSUInteger myTok = self.token;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.85 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (self.token == myTok) [self hide];
     });
 }
@@ -577,9 +687,16 @@ static NSData *voco_make_wav(NSData *pcm) {
 @property (nonatomic) NSPoint flickOrigin;
 @property (nonatomic) int32_t activeTrigger; // 0=left, 1=quick, 2=hotkey
 @property (nonatomic) uint32_t activeBtn;
+@property (nonatomic) double hotkeyDownAt;
 @property (nonatomic) double lastTapUp;
 @property (nonatomic) BOOL hasLastTap;
 @property (nonatomic) BOOL hotkeyChorded;
+@property (nonatomic) BOOL comboActive;
+@property (nonatomic) double comboDownAt;
+@property (nonatomic) double lastVoiceAt;
+@property (nonatomic) BOOL directTranslateMode;
+@property (nonatomic) BOOL didMuteAudio;
+@property (nonatomic) AudioDeviceID mutedDevice;
 @property (nonatomic, strong) NSTimer *holdTimer;
 @property (nonatomic, strong) NSTimer *ringTimer;
 @property (nonatomic, strong) NSTimer *hotkeyTimer;
@@ -632,22 +749,48 @@ static NSColor *voco_flick_color(NSString *act) {
     return nil;
 }
 
+static BOOL voco_hotkey_is_modifier_mode(void) {
+    return g_hotkey_mode >= 0 && g_hotkey_mode <= 4;
+}
+
 static CGKeyCode voco_hotkey_code(void) {
     switch (g_hotkey_mode) {
         case 0: return 61; // Right Option
-        case 1: return 54; // Right Command
-        case 2: return 63; // Fn
+        case 1: return 58; // Left Option
+        case 2: return 54; // Right Command
+        case 3: return 63; // Fn
+        case 4: return 62; // Right Control
         default: return 0xFFFF;
     }
 }
 
 static CGEventFlags voco_hotkey_flag(void) {
     switch (g_hotkey_mode) {
-        case 0: return kCGEventFlagMaskAlternate;
-        case 1: return kCGEventFlagMaskCommand;
-        case 2: return kCGEventFlagMaskSecondaryFn;
+        case 0:
+        case 1: return kCGEventFlagMaskAlternate;
+        case 2: return kCGEventFlagMaskCommand;
+        case 3: return kCGEventFlagMaskSecondaryFn;
+        case 4: return kCGEventFlagMaskControl;
         default: return 0;
     }
+}
+
+static void voco_mute_output_if_needed(VocoNative *s) {
+    if (!g_mute_during_record || !s || s.didMuteAudio) return;
+    AudioDeviceID dev = voco_default_output_device();
+    UInt32 muted = 0;
+    if (voco_get_output_mute(dev, &muted) && muted == 0) {
+        voco_set_output_mute(dev, 1);
+        s.didMuteAudio = YES;
+        s.mutedDevice = dev;
+    }
+}
+
+static void voco_restore_output_mute(VocoNative *s) {
+    if (!s || !s.didMuteAudio) return;
+    voco_set_output_mute(s.mutedDevice, 0);
+    s.didMuteAudio = NO;
+    s.mutedDevice = kAudioObjectUnknown;
 }
 
 @implementation VocoNative
@@ -671,7 +814,7 @@ static CGEventFlags voco_hotkey_flag(void) {
         _lastMic = (voco_has_mic_permission() != 0);
         _lastAx = (voco_has_ax_permission() != 0);
         __weak VocoNative *ws = self;
-        _tickTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer * _Nonnull t) {
+        _tickTimer = [NSTimer scheduledTimerWithTimeInterval:0.10 repeats:YES block:^(NSTimer * _Nonnull t) {
             (void)t;
             [ws periodicCheck];
         }];
@@ -697,12 +840,33 @@ static CGEventFlags voco_hotkey_flag(void) {
     if (mic && ax && g_enabled && !self.tap) {
         [self ensureTap];
     }
+    BOOL hasPending = NO;
+    if (g_ev_lock) {
+        [g_ev_lock lock];
+        hasPending = (g_ev_head != g_ev_tail);
+        [g_ev_lock unlock];
+    }
+    if (hasPending || g_quitting || !g_first_tick_seen) voco_wake_ui();
     if (self.capturing && !self.finishing && !self.ready) {
         [self.hud moveNearCursor];
         double now = CACurrentMediaTime();
-        if (self.activeTrigger == 2 && !self.locked && now - self.captureStart > 0.5) {
+        if (self.activeTrigger == 2 && !self.locked && voco_hotkey_is_modifier_mode() && now - self.captureStart > 0.5) {
             CGEventFlags flags = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState);
             if (!(flags & voco_hotkey_flag())) [self finishListening];
+        } else if (self.locked) {
+            double silentFor = now - self.lastVoiceAt;
+            if (silentFor >= 60.0) {
+                if (self.heardSignal || self.liveText.length > 0) {
+                    [self finishListening];
+                } else {
+                    [self cancelSessionWithToast:@"静默超时已停止"];
+                }
+            } else if (silentFor >= 50.0) {
+                int rem = (int)ceil(60.0 - silentFor);
+                if (rem < 1) rem = 1;
+                NSString *t = [NSString stringWithFormat:@"持续录音 · %ds 后自动结束", rem];
+                [self.hud showMode:VocoBubbleRecord title:t body:self.liveText accent:nil];
+            }
         }
     }
 }
@@ -719,6 +883,7 @@ static CGEventFlags voco_hotkey_flag(void) {
                        CGEventMaskBit(kCGEventMouseMoved) |
                        CGEventMaskBit(kCGEventRightMouseDown) |
                        CGEventMaskBit(kCGEventKeyDown) |
+                       CGEventMaskBit(kCGEventKeyUp) |
                        CGEventMaskBit(kCGEventFlagsChanged);
     CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, voco_tap_cb, NULL);
     if (!tap) return;
@@ -771,6 +936,27 @@ static CGEventFlags voco_hotkey_flag(void) {
     langRoot.submenu = langMenu;
     [menu addItem:langRoot];
 
+    NSMenu *hkMenu = [[NSMenu alloc] initWithTitle:@"键盘热键"];
+    NSArray *hks = @[
+        @[@0, @"right_option", @"右 ⌥"],
+        @[@1, @"left_option", @"左 ⌥"],
+        @[@2, @"right_command", @"右 ⌘"],
+        @[@3, @"fn", @"Fn"],
+        @[@4, @"right_control", @"右 ⌃"],
+        @[@5, @"opt_space", @"⌥ Space"],
+        @[@6, @"ctrl_space", @"⌃ Space"],
+        @[@7, @"off", @"关闭"]
+    ];
+    for (NSArray *pair in hks) {
+        NSMenuItem *it = [hkMenu addItemWithTitle:pair[2] action:@selector(onPickHotkey:) keyEquivalent:@""];
+        it.target = self;
+        it.representedObject = pair[1];
+        it.state = (g_hotkey_mode == [pair[0] intValue]) ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    NSMenuItem *hkRoot = [[NSMenuItem alloc] initWithTitle:@"键盘热键" action:nil keyEquivalent:@""];
+    hkRoot.submenu = hkMenu;
+    [menu addItem:hkRoot];
+
     NSMenuItem *autoItem = [menu addItemWithTitle:@"自动粘贴到光标处" action:@selector(onTogglePaste) keyEquivalent:@""];
     autoItem.target = self;
     autoItem.state = g_auto_paste ? NSControlStateValueOn : NSControlStateValueOff;
@@ -817,6 +1003,10 @@ static CGEventFlags voco_hotkey_flag(void) {
     NSString *code = item.representedObject;
     if (code) voco_push_event(VOCO_EV_SET_LANG, code.UTF8String, NULL, 0);
 }
+- (void)onPickHotkey:(NSMenuItem *)item {
+    NSString *key = item.representedObject;
+    if (key) voco_push_event(VOCO_EV_SET_HOTKEY, key.UTF8String, NULL, 0);
+}
 - (void)onCopyHistory:(NSMenuItem *)item {
     NSString *text = item.representedObject;
     if (text.length > 0) {
@@ -848,37 +1038,60 @@ static CGEventFlags voco_hotkey_flag(void) {
         return YES;
     }
     if (type == kCGEventFlagsChanged) {
-        if (g_hotkey_mode == 3 || !g_enabled) return YES;
+        if (!g_enabled) return YES;
         CGKeyCode code = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
-        CGEventFlags target = voco_hotkey_flag();
         CGEventFlags flags = CGEventGetFlags(event);
-        CGEventFlags others = (kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift | kCGEventFlagMaskSecondaryFn) & ~target;
-        if (code != voco_hotkey_code()) {
-            if ((flags & others) && self.hotkeyDown) {
-                self.hotkeyChorded = YES;
-                [self.hotkeyTimer invalidate]; self.hotkeyTimer = nil;
+        if (self.comboActive) {
+            CGEventFlags comboFlag = (g_hotkey_mode == 5) ? kCGEventFlagMaskAlternate : kCGEventFlagMaskControl;
+            if ((flags & comboFlag) == 0) {
+                self.comboActive = NO;
+                if (self.capturing && !self.finishing && self.activeTrigger == 2 && (now - self.comboDownAt) >= 0.35) {
+                    [self finishListening];
+                }
             }
-            return YES;
         }
+        if (!voco_hotkey_is_modifier_mode()) return YES;
+        CGEventFlags target = voco_hotkey_flag();
+        CGEventFlags others = (kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift | kCGEventFlagMaskSecondaryFn) & ~target;
+        CGKeyCode targetCode = voco_hotkey_code();
         BOOL isDown = (flags & target) != 0;
+        if (code != targetCode) {
+            if (self.hotkeyDown && !isDown) {
+                // Target modifier was released while reporting another keycode
+            } else {
+                if ((flags & others) && self.hotkeyDown) {
+                    self.hotkeyChorded = YES;
+                    self.hasLastTap = NO;
+                    [self.hotkeyTimer invalidate]; self.hotkeyTimer = nil;
+                }
+                return YES;
+            }
+        }
         if (isDown) {
-            if (flags & others) { self.hotkeyChorded = YES; return YES; }
+            if (flags & others) {
+                self.hotkeyChorded = YES;
+                self.hasLastTap = NO;
+                return YES;
+            }
             if (self.hotkeyDown) return YES;
             self.hotkeyDown = YES;
             self.hotkeyChorded = NO;
             if (self.capturing && !self.finishing && self.activeTrigger == 2 && self.locked) {
+                if ((now - self.captureStart) < 0.35 && !self.heardSignal) {
+                    return YES;
+                }
                 [self finishListening];
                 return YES;
             }
-            if (self.hasLastTap && (now - self.lastTapUp) <= 0.36) {
+            if (self.hasLastTap && (now - self.lastTapUp) <= 0.42) {
                 self.hasLastTap = NO;
                 [self.hotkeyTimer invalidate]; self.hotkeyTimer = nil;
                 [self beginCaptureAt:loc trigger:2 btn:0 locked:YES allowCopy:YES];
             } else {
-                self.lastTapUp = now;
+                self.hotkeyDownAt = now;
                 [self.hotkeyTimer invalidate];
                 __weak VocoNative *ws = self;
-                self.hotkeyTimer = [NSTimer scheduledTimerWithTimeInterval:0.14 repeats:NO block:^(NSTimer * _Nonnull t) {
+                self.hotkeyTimer = [NSTimer scheduledTimerWithTimeInterval:0.22 repeats:NO block:^(NSTimer * _Nonnull t) {
                     (void)t;
                     VocoNative *s = ws;
                     if (s && s.hotkeyDown && !s.hotkeyChorded && !s.capturing && g_enabled) {
@@ -891,11 +1104,12 @@ static CGEventFlags voco_hotkey_flag(void) {
                 [[NSRunLoop mainRunLoop] addTimer:self.hotkeyTimer forMode:NSRunLoopCommonModes];
             }
         } else {
+            BOOL wasCapturing = (self.capturing && !self.finishing && self.activeTrigger == 2 && !self.locked);
             self.hotkeyDown = NO;
             [self.hotkeyTimer invalidate]; self.hotkeyTimer = nil;
-            if (self.capturing && !self.finishing && self.activeTrigger == 2 && !self.locked) {
+            if (wasCapturing) {
                 [self finishListening];
-            } else if (!self.hotkeyChorded && (now - self.lastTapUp) <= 0.28) {
+            } else if (!self.hotkeyChorded && (now - self.hotkeyDownAt) <= 0.28) {
                 self.hasLastTap = YES;
                 self.lastTapUp = now;
             } else {
@@ -985,9 +1199,58 @@ static CGEventFlags voco_hotkey_flag(void) {
         }
         return YES;
     }
+    if (type == kCGEventKeyUp) {
+        CGKeyCode code = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+        if (self.comboActive && code == 49) {
+            self.comboActive = NO;
+            if (self.capturing && !self.finishing && self.activeTrigger == 2 && (now - self.comboDownAt) >= 0.35) {
+                [self finishListening];
+            }
+            return NO;
+        }
+        return YES;
+    }
     if (type == kCGEventKeyDown || type == kCGEventRightMouseDown) {
-        if (type == kCGEventKeyDown && self.hotkeyDown && !self.capturing) {
-            self.hotkeyChorded = YES;
+        if (type == kCGEventKeyDown) {
+            CGKeyCode code = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+            CGEventFlags mods = CGEventGetFlags(event) & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift);
+            BOOL isRepeat = CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0;
+
+            if (g_enabled) {
+                BOOL matchCombo = (g_hotkey_mode == 5 && code == 49 && mods == kCGEventFlagMaskAlternate) ||
+                                  (g_hotkey_mode == 6 && code == 49 && mods == kCGEventFlagMaskControl);
+                if (matchCombo) {
+                    if (isRepeat) return NO;
+                    if (self.capturing && !self.finishing && self.activeTrigger == 2 && self.locked) {
+                        [self finishListening];
+                        return NO;
+                    }
+                    self.comboActive = YES;
+                    self.comboDownAt = now;
+                    [self beginCaptureAt:loc trigger:2 btn:0 locked:YES allowCopy:YES];
+                    return NO;
+                }
+
+                BOOL matchTr = (g_translate_hotkey == 0 && code == 49 && mods == (kCGEventFlagMaskAlternate | kCGEventFlagMaskShift)) ||
+                               (g_translate_hotkey == 1 && code == 17 && mods == (kCGEventFlagMaskControl | kCGEventFlagMaskShift));
+                if (matchTr) {
+                    if (isRepeat) return NO;
+                    if (self.capturing && !self.finishing && self.directTranslateMode) {
+                        [self finishListening];
+                        return NO;
+                    }
+                    if (!self.capturing && !self.finishing) {
+                        [self triggerQuickTranslateAt:loc];
+                        return NO;
+                    }
+                }
+            }
+
+            if (self.hotkeyDown && !self.capturing) {
+                self.hotkeyChorded = YES;
+                self.hasLastTap = NO;
+                [self.hotkeyTimer invalidate]; self.hotkeyTimer = nil;
+            }
         }
         [self disarmHold];
         BOOL isEsc = (type == kCGEventKeyDown && CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) == 53);
@@ -1014,11 +1277,71 @@ static CGEventFlags voco_hotkey_flag(void) {
         if (next.length > 0) {
             [self.hud showMode:VocoBubbleRecord title:voco_flick_badge(next) body:self.liveText accent:voco_flick_color(next)];
         } else {
-            NSString *lbl = self.pendingSelection.length > 0 ? @"改写 · 听写中…" : (self.locked ? @"锁定 · 听写中…" : @"正在听写…");
-            NSColor *acc = self.pendingSelection.length > 0 ? voco_hex(0x818CF8, 1.0) : nil;
+            NSString *lbl = self.directTranslateMode ? @"→ 语音直译 · 再按结束" : (self.pendingSelection.length > 0 ? @"已选中 · 说话改写或 →翻译" : (self.locked ? @"持续录音 · 再按结束 · Esc 取消" : @"按住说话 · 松开粘贴"));
+            NSColor *acc = self.directTranslateMode ? voco_hex(0x38BDF8, 1.0) : (self.pendingSelection.length > 0 ? voco_hex(0x818CF8, 1.0) : nil);
             [self.hud showMode:VocoBubbleRecord title:lbl body:self.liveText accent:acc];
         }
     }
+}
+
+- (void)triggerQuickTranslateAt:(NSPoint)origin {
+    if (!voco_has_ax_permission()) {
+        self.directTranslateMode = YES;
+        [self beginCaptureAt:origin trigger:2 btn:0 locked:YES allowCopy:NO];
+        self.pendingFlick = @"translate";
+        return;
+    }
+    NSRunningApplication *front = [NSWorkspace sharedWorkspace].frontmostApplication;
+    if (front && front.processIdentifier != getpid()) {
+        voco_prepare_web_ax(front.processIdentifier);
+        NSString *sel = voco_selected_text_ax(front.processIdentifier);
+        if (sel.length > 0) {
+            self.sessionId += 1;
+            self.capturing = NO;
+            self.finishing = YES;
+            self.ready = NO;
+            self.pendingSelection = sel;
+            self.pendingFlick = @"translate";
+            voco_haptic(NSHapticFeedbackPatternGeneric);
+            voco_play_cue(@"Tink", 0.18f);
+            voco_diag([NSString stringWithFormat:@"AI_REQUEST quickTrAX selLen=%lu", (unsigned long)sel.length]);
+            [self.hud showMode:VocoBubbleFinish title:@"翻译中…" body:sel accent:voco_hex(0x38BDF8, 1.0)];
+            voco_push_event(VOCO_EV_AI_REQUEST, sel.UTF8String, "__selected__", 2);
+            return;
+        }
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        NSArray *saved = voco_pb_snapshot(pb);
+        NSInteger before = pb.changeCount;
+        self.sessionId += 1;
+        NSUInteger sid = self.sessionId;
+        voco_post_cmd_key(8); // C
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.09 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (self.sessionId != sid || self.capturing || self.finishing) return;
+            NSInteger after = pb.changeCount;
+            if (after != before) {
+                NSString *raw = [[pb stringForType:NSPasteboardTypeString] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                voco_pb_restore(saved, pb, after);
+                if (raw.length > 0 && raw.length <= 8000) {
+                    self.finishing = YES;
+                    self.pendingSelection = raw;
+                    self.pendingFlick = @"translate";
+                    voco_haptic(NSHapticFeedbackPatternGeneric);
+                    voco_play_cue(@"Tink", 0.18f);
+                    voco_diag([NSString stringWithFormat:@"AI_REQUEST quickTrCopy selLen=%lu", (unsigned long)raw.length]);
+                    [self.hud showMode:VocoBubbleFinish title:@"翻译中…" body:raw accent:voco_hex(0x38BDF8, 1.0)];
+                    voco_push_event(VOCO_EV_AI_REQUEST, raw.UTF8String, "__selected__", 2);
+                    return;
+                }
+            }
+            self.directTranslateMode = YES;
+            [self beginCaptureAt:origin trigger:2 btn:0 locked:YES allowCopy:NO];
+            self.pendingFlick = @"translate";
+        });
+        return;
+    }
+    self.directTranslateMode = YES;
+    [self beginCaptureAt:origin trigger:2 btn:0 locked:YES allowCopy:NO];
+    self.pendingFlick = @"translate";
 }
 
 // ---- Capture & Recognition ----
@@ -1036,6 +1359,7 @@ static CGEventFlags voco_hotkey_flag(void) {
     self.activeTrigger = trigger;
     self.activeBtn = btn;
     self.captureStart = CACurrentMediaTime();
+    self.lastVoiceAt = self.captureStart;
     self.flickOrigin = origin;
     self.pendingFlick = @"";
     self.liveText = @"";
@@ -1044,22 +1368,26 @@ static CGEventFlags voco_hotkey_flag(void) {
     [self.pcmLock lock];
     [self.pcmBuf setLength:0];
     [self.pcmLock unlock];
+    voco_mute_output_if_needed(self);
     voco_haptic(NSHapticFeedbackPatternGeneric);
+    voco_play_cue(@"Tink", 0.18f);
     [self updateMenuIcon];
 
     if (voco_has_ax_permission()) {
         NSRunningApplication *front = [NSWorkspace sharedWorkspace].frontmostApplication;
         if (front && front.processIdentifier != getpid()) {
+            voco_prepare_web_ax(front.processIdentifier);
             NSString *sel = voco_selected_text_ax(front.processIdentifier);
             if (sel.length > 0) {
                 self.pendingSelection = sel;
+                voco_diag([NSString stringWithFormat:@"beginCapture axSelLen=%lu trigger=%d", (unsigned long)sel.length, trigger]);
             } else if (allowCopy) {
                 // Lightweight Cmd+C probe only when AXSelectedText is empty
                 NSPasteboard *pb = [NSPasteboard generalPasteboard];
                 NSArray *saved = voco_pb_snapshot(pb);
                 NSInteger before = pb.changeCount;
                 voco_post_cmd_key(8); // C
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.09 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                     if (self.sessionId != sid || !self.capturing || self.finishing) return;
                     NSInteger after = pb.changeCount;
                     if (after != before) {
@@ -1067,7 +1395,8 @@ static CGEventFlags voco_hotkey_flag(void) {
                         voco_pb_restore(saved, pb, after);
                         if (raw.length > 0 && raw.length <= 8000) {
                             self.pendingSelection = raw;
-                            [self.hud showMode:VocoBubbleRecord title:@"改写 · 听写中…" body:self.liveText accent:voco_hex(0x818CF8, 1.0)];
+                            voco_diag([NSString stringWithFormat:@"beginCapture copySelLen=%lu trigger=%d", (unsigned long)raw.length, trigger]);
+                            [self.hud showMode:VocoBubbleRecord title:@"已选中 · 说话改写或 →翻译" body:self.liveText accent:voco_hex(0x818CF8, 1.0)];
                         }
                     }
                 });
@@ -1075,8 +1404,9 @@ static CGEventFlags voco_hotkey_flag(void) {
         }
     }
 
-    NSString *title = self.pendingSelection.length > 0 ? @"改写 · 听写中…" : (locked ? @"锁定 · 听写中…" : @"正在听写…");
-    [self.hud showMode:VocoBubbleRecord title:title body:@"" accent:(self.pendingSelection.length > 0 ? voco_hex(0x818CF8, 1.0) : nil)];
+    NSString *title = self.directTranslateMode ? @"→ 语音直译 · 再按结束" : (self.pendingSelection.length > 0 ? @"已选中 · 说话改写或 →翻译" : (locked ? @"持续录音 · 再按结束 · Esc 取消" : @"按住说话 · 松开粘贴"));
+    NSColor *initAcc = self.directTranslateMode ? voco_hex(0x38BDF8, 1.0) : (self.pendingSelection.length > 0 ? voco_hex(0x818CF8, 1.0) : nil);
+    [self.hud showMode:VocoBubbleRecord title:title body:@"" accent:initAcc];
 
     // Start AVAudioEngine + SFSpeechRecognizer
     [self.engine stop];
@@ -1109,8 +1439,8 @@ static CGEventFlags voco_hotkey_flag(void) {
                 if (txt.length > 0) {
                     s.liveText = txt;
                     if (s.capturing && !s.finishing) {
-                        NSString *lbl = s.pendingFlick.length > 0 ? voco_flick_badge(s.pendingFlick) : (s.pendingSelection.length > 0 ? @"改写 · 听写中…" : (s.locked ? @"锁定 · 听写中…" : @"正在听写…"));
-                        NSColor *acc = s.pendingFlick.length > 0 ? voco_flick_color(s.pendingFlick) : (s.pendingSelection.length > 0 ? voco_hex(0x818CF8, 1.0) : nil);
+                        NSString *lbl = s.directTranslateMode ? @"→ 语音直译 · 再按结束" : (s.pendingFlick.length > 0 ? voco_flick_badge(s.pendingFlick) : (s.pendingSelection.length > 0 ? @"已选中 · 说话改写或 →翻译" : (s.locked ? @"持续录音 · 再按结束 · Esc 取消" : @"按住说话 · 松开粘贴")));
+                        NSColor *acc = s.directTranslateMode ? voco_hex(0x38BDF8, 1.0) : (s.pendingFlick.length > 0 ? voco_flick_color(s.pendingFlick) : (s.pendingSelection.length > 0 ? voco_hex(0x818CF8, 1.0) : nil));
                         [s.hud showMode:VocoBubbleRecord title:lbl body:txt accent:acc];
                     }
                 }
@@ -1143,7 +1473,10 @@ static CGEventFlags voco_hotkey_flag(void) {
                 sum += v * v;
             }
             double rms = sqrt(sum / out.frameLength);
-            if (rms > 0.002) s.heardSignal = YES;
+            if (rms > 0.004) {
+                s.heardSignal = YES;
+                s.lastVoiceAt = CACurrentMediaTime();
+            }
             [s.pcmLock lock];
             if (s.pcmBuf.length < 120 * 32000) {
                 [s.pcmBuf appendBytes:samples length:out.frameLength * 2];
@@ -1173,12 +1506,27 @@ static CGEventFlags voco_hotkey_flag(void) {
     [self.engine stop];
     [self.engine.inputNode removeTapOnBus:0];
     [self.speechReq endAudio];
+    voco_restore_output_mute(self);
+    voco_play_cue(@"Pop", 0.18f);
     [self updateMenuIcon];
 
     [self.pcmLock lock];
     NSData *pcm = [self.pcmBuf copy];
     [self.pcmBuf setLength:0];
     [self.pcmLock unlock];
+
+    // Zero-speech direct translate/polish on selected text via flick gesture
+    NSString *flickAct = self.pendingFlick ?: @"";
+    if (self.pendingSelection.length > 0 &&
+        ([flickAct isEqualToString:@"translate"] || [flickAct isEqualToString:@"polish"]) &&
+        pcm.length < 16000 && self.liveText.length == 0) {
+        int32_t code = [flickAct isEqualToString:@"polish"] ? 1 : 2;
+        NSString *hudTitle = code == 1 ? @"润色中…" : @"翻译中…";
+        voco_diag([NSString stringWithFormat:@"AI_REQUEST zeroSpeech code=%d selLen=%lu", code, (unsigned long)self.pendingSelection.length]);
+        [self.hud showMode:VocoBubbleFinish title:hudTitle body:self.pendingSelection accent:voco_flick_color(flickAct)];
+        voco_push_event(VOCO_EV_AI_REQUEST, self.pendingSelection.UTF8String, "__selected__", code);
+        return;
+    }
 
     if (pcm.length < 3200 && self.liveText.length == 0) {
         [self cancelSessionWithToast:@"未检测到语音"];
@@ -1236,24 +1584,43 @@ static CGEventFlags voco_hotkey_flag(void) {
 - (void)finalizeTranscript:(NSString *)text fallback:(NSString *)fb {
     if (!self.finishing) return;
     NSString *clean = [(text ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *act = self.pendingFlick ?: @"";
+    if (self.pendingSelection.length > 0) {
+        if ([act isEqualToString:@"translate"]) {
+            voco_diag([NSString stringWithFormat:@"AI_REQUEST selTranslate selLen=%lu", (unsigned long)self.pendingSelection.length]);
+            [self.hud showMode:VocoBubbleFinish title:@"翻译中…" body:self.pendingSelection accent:voco_flick_color(act)];
+            voco_push_event(VOCO_EV_AI_REQUEST, self.pendingSelection.UTF8String, "__selected__", 2);
+            return;
+        }
+        if ([act isEqualToString:@"polish"]) {
+            voco_diag([NSString stringWithFormat:@"AI_REQUEST selPolish selLen=%lu", (unsigned long)self.pendingSelection.length]);
+            [self.hud showMode:VocoBubbleFinish title:@"润色中…" body:self.pendingSelection accent:voco_flick_color(act)];
+            voco_push_event(VOCO_EV_AI_REQUEST, self.pendingSelection.UTF8String, "__selected__", 1);
+            return;
+        }
+        if (clean.length > 0) {
+            voco_diag([NSString stringWithFormat:@"AI_REQUEST selRewrite instrLen=%lu selLen=%lu", (unsigned long)clean.length, (unsigned long)self.pendingSelection.length]);
+            [self.hud showMode:VocoBubbleFinish title:@"改写中…" body:clean accent:voco_hex(0x818CF8, 1.0)];
+            voco_push_event(VOCO_EV_AI_REQUEST, clean.UTF8String, self.pendingSelection.UTF8String, 3);
+            return;
+        }
+        [self cancelSessionWithToast:fb ?: @"请说出指令或右滑翻译"];
+        return;
+    }
     if (clean.length == 0) {
         [self cancelSessionWithToast:fb ?: @"未识别到文字"];
         return;
     }
-    NSString *act = self.pendingFlick ?: @"";
     if ([act isEqualToString:@"polish"]) {
+        voco_diag([NSString stringWithFormat:@"AI_REQUEST polish len=%lu", (unsigned long)clean.length]);
         [self.hud showMode:VocoBubbleFinish title:@"润色中…" body:clean accent:voco_flick_color(act)];
         voco_push_event(VOCO_EV_AI_REQUEST, clean.UTF8String, "", 1);
         return;
     }
     if ([act isEqualToString:@"translate"]) {
+        voco_diag([NSString stringWithFormat:@"AI_REQUEST translate len=%lu", (unsigned long)clean.length]);
         [self.hud showMode:VocoBubbleFinish title:@"翻译中…" body:clean accent:voco_flick_color(act)];
         voco_push_event(VOCO_EV_AI_REQUEST, clean.UTF8String, "", 2);
-        return;
-    }
-    if (self.pendingSelection.length > 0) {
-        [self.hud showMode:VocoBubbleFinish title:@"改写中…" body:clean accent:voco_hex(0x818CF8, 1.0)];
-        voco_push_event(VOCO_EV_AI_REQUEST, clean.UTF8String, self.pendingSelection.UTF8String, 3);
         return;
     }
     [self deliverFinalText:clean fallback:fb];
@@ -1266,6 +1633,7 @@ static CGEventFlags voco_hotkey_flag(void) {
     self.speechReq = nil;
     self.capturing = NO;
     self.finishing = NO;
+    self.directTranslateMode = NO;
     self.pendingSelection = nil;
     self.pendingFlick = @"";
     [self updateMenuIcon];
@@ -1306,10 +1674,17 @@ static CGEventFlags voco_hotkey_flag(void) {
     }
     [self.speechReq endAudio]; self.speechReq = nil;
     [self.speechTask cancel]; self.speechTask = nil;
+    voco_restore_output_mute(self);
     self.capturing = NO; self.finishing = NO; self.ready = NO;
+    self.comboActive = NO; self.directTranslateMode = NO;
     self.pendingReadyText = nil; self.pendingSelection = nil; self.pendingFlick = @"";
     [self updateMenuIcon];
-    if (msg.length > 0) [self.hud toast:msg]; else [self.hud hide];
+    if (msg.length > 0) {
+        voco_play_cue(@"Basso", 0.14f);
+        [self.hud toast:msg];
+    } else {
+        [self.hud hide];
+    }
 }
 
 // ---- TTS Delegates ----
@@ -1366,13 +1741,17 @@ void voco_install_close_to_hide(void) {
 // ---------------------------------------------------------------------------
 int32_t voco_mac_ping(void) { return 42; }
 
-void voco_init_runtime(void) {
+void voco_init_runtime(uint64_t ui_host) {
+    g_ui_host = ui_host;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!g_native) {
             [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
             g_native = [[VocoNative alloc] init];
         }
         voco_install_close_to_hide();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            voco_wake_ui();
+        });
     });
 }
 
@@ -1409,10 +1788,13 @@ void voco_sync_config(
     const char *lang_code,
     int32_t auto_paste,
     int32_t hotkey_mode,
+    int32_t translate_hotkey,
     int32_t hold_ms,
     int32_t quick_button,
     int32_t flick_enabled,
     int32_t haptics_enabled,
+    int32_t sound_enabled,
+    int32_t mute_during_record,
     int32_t cloud_asr_active,
     const char *vocab_csv,
     const char *proxy_url
@@ -1421,10 +1803,13 @@ void voco_sync_config(
     g_enabled = (enabled != 0);
     g_auto_paste = (auto_paste != 0);
     g_hotkey_mode = hotkey_mode;
+    g_translate_hotkey = translate_hotkey;
     g_hold_ms = hold_ms;
     g_quick_button = quick_button;
     g_flick_enabled = (flick_enabled != 0);
     g_haptics_enabled = (haptics_enabled != 0);
+    g_sound_enabled = (sound_enabled != 0);
+    g_mute_during_record = (mute_during_record != 0);
     g_cloud_asr_active = (cloud_asr_active != 0);
     if (lang_code && lang_code[0]) g_lang_code = [NSString stringWithUTF8String:lang_code];
     g_proxy_url = (proxy_url && proxy_url[0]) ? [NSString stringWithUTF8String:proxy_url] : @"";
@@ -1447,8 +1832,14 @@ void voco_sync_history_json(const char *json_lines) {
 void voco_complete_ai(const char *text, const char *fallback_err) {
     NSString *t = (text && text[0]) ? [NSString stringWithUTF8String:text] : nil;
     NSString *fb = (fallback_err && fallback_err[0]) ? [NSString stringWithUTF8String:fallback_err] : nil;
+    voco_diag([NSString stringWithFormat:@"AI_COMPLETE outLen=%lu err=%@", (unsigned long)t.length, fb ?: @"ok"]);
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (g_native) [g_native deliverFinalText:t fallback:fb];
+        if (!g_native) return;
+        if (t.length == 0 && fb.length > 0) {
+            [g_native cancelSessionWithToast:fb];
+        } else {
+            [g_native deliverFinalText:t fallback:fb];
+        }
     });
 }
 
@@ -1649,14 +2040,24 @@ int32_t voco_http_request(
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     __block NSData *respData = nil;
     __block NSInteger status = 0;
+    __block BOOL reqDone = NO;
     NSURLSessionDataTask *task = [session dataTaskWithRequest:req completionHandler:^(NSData * _Nullable d, NSURLResponse * _Nullable r, NSError * _Nullable e) {
         (void)e;
         respData = d;
         if ([r isKindOfClass:[NSHTTPURLResponse class]]) status = ((NSHTTPURLResponse *)r).statusCode;
+        reqDone = YES;
         dispatch_semaphore_signal(sem);
     }];
     [task resume];
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((timeout_sec > 0 ? timeout_sec : 15) + 3) * NSEC_PER_SEC));
+    int32_t waitSec = (timeout_sec > 0 ? timeout_sec : 15) + 3;
+    if ([NSThread isMainThread]) {
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:waitSec];
+        while (!reqDone && [deadline timeIntervalSinceNow] > 0) {
+            [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        }
+    } else {
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)waitSec * NSEC_PER_SEC));
+    }
     [session invalidateAndCancel];
     if (out_status) *out_status = (int32_t)status;
     if (!respData) return 0;
