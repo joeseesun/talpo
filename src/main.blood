@@ -1,0 +1,859 @@
+namespace voco
+
+fn hotkey_mode_int(hk: str) -> i32 {
+    match hk {
+        "right_option" => 0
+        "right_command" => 1
+        "fn" => 2
+        _ => 3
+    }
+}
+
+fn quick_btn_int(q: str) -> i32 {
+    match q {
+        "side" => 0
+        "middle" => 1
+        _ => 2
+    }
+}
+
+fn rate_from_idx(idx: u64) -> f64 {
+    match idx {
+        0 => 0.75
+        2 => 1.25
+        3 => 1.5
+        4 => 2.0
+        _ => 1.0
+    }
+}
+
+fn author_url(idx: u64) -> str {
+    match idx {
+        0 => "https://qiaomu.ai"
+        1 => "https://blog.qiaomu.ai"
+        2 => "https://nexttoken.tv"
+        3 => "https://x.com/vista8"
+        _ => "https://github.com/joeseesun"
+    }
+}
+
+fn sync_native(s: AppState) needs { voco.bridge.VocoMac } {
+    let auto_p = if s.cfg.paste_mode == "auto" { 1i32 } else { 0i32 }
+    let flick = if s.cfg.flick_enabled { 1i32 } else { 0i32 }
+    let haptics = if s.cfg.haptics_enabled { 1i32 } else { 0i32 }
+    let enabled = if s.cfg.enabled { 1i32 } else { 0i32 }
+    let cloud = if s.cfg.asr_mode == "cloud" { 1i32 } else { 0i32 }
+    let lang = s.cfg.dictation_lang.clone()
+    let terms = s.cfg.asr_terms.clone()
+    let proxy = s.cfg.proxy.clone()
+    voco.bridge.with_cstr(lang) { lc =>
+        voco.bridge.with_cstr(terms) { tc =>
+            voco.bridge.with_cstr(proxy) { pc =>
+                voco.bridge.VocoMac.sync_config(
+                    enabled, lc, auto_p,
+                    hotkey_mode_int(s.cfg.hotkey_trigger),
+                    s.cfg.hold_preset_ms.to_i32(),
+                    quick_btn_int(s.cfg.quick_button),
+                    flick, haptics, cloud, tc, pc
+                )
+            }
+        }
+    }
+}
+
+fn sync_history(s: AppState) needs { voco.bridge.VocoMac } {
+    let joined = std.text.join(s.history.entries, "\n")
+    voco.bridge.with_cstr(joined) { cs =>
+        voco.bridge.VocoMac.sync_history_json(cs)
+    }
+}
+
+fn apply_app_icon(s: AppState) needs { voco.bridge.VocoMac } {
+    let file = if s.cfg.active_icon == "comic" && s.cfg.comic_unlocked {
+        "${s.res_dir}/assets/voco-icon-comic-256.png"
+    } else {
+        "${s.res_dir}/assets/voco-icon-default-256.png"
+    }
+    voco.bridge.with_cstr(file) { cs =>
+        let _ = voco.bridge.VocoMac.set_app_icon(cs)
+    }
+}
+
+fn load_llm_draft(mut s: AppState, idx: u64) needs { voco.bridge.VocoMac } {
+    let provs = voco.presets.llm_presets()
+    let safe_idx = if idx < provs.len() { idx } else { 0u64 }
+    s.selected_llm_idx = safe_idx
+    let p = provs[safe_idx]
+    s.edit_llm_base = voco.config.effective_provider_base_url(s.cfg, p.id)
+    s.edit_llm_model = voco.config.effective_provider_model(s.cfg, p.id)
+    s.edit_llm_protocol = voco.config.effective_provider_protocol(s.cfg, p.id)
+    s.edit_llm_key = ""
+    s.llm_has_key = voco.bridge.kc_has("llm.${p.id}")
+    s.llm_status = ""
+}
+
+fn load_asr_draft(mut s: AppState, idx: u64) needs { voco.bridge.VocoMac } {
+    let presets = voco.presets.asr_presets()
+    let safe_idx = if idx < presets.len() { idx } else { 1u64 }
+    s.selected_asr_idx = safe_idx
+    let p = presets[safe_idx]
+    s.edit_asr_ws = s.cfg.asr_workspace.clone()
+    s.edit_asr_model = if s.cfg.asr_provider == p.id && !s.cfg.asr_model.is_empty() {
+        s.cfg.asr_model.clone()
+    } else {
+        p.model.clone()
+    }
+    s.edit_asr_terms = s.cfg.asr_terms.clone()
+    s.edit_asr_key = ""
+    s.asr_has_key = voco.bridge.kc_has("asr.${p.id}")
+    s.asr_status = ""
+}
+
+fn load_tts_draft(mut s: AppState, idx: u64) needs { voco.bridge.VocoMac } {
+    let engines = voco.presets.tts_presets()
+    let safe_idx = if idx < engines.len() { idx } else { 0u64 }
+    s.selected_tts_idx = safe_idx
+    let p = engines[safe_idx]
+    s.edit_tts_voice = if s.cfg.tts_engine == p.id {
+        s.cfg.tts_voice.clone()
+    } else {
+        p.default_voice.clone()
+    }
+    s.edit_tts_base = if s.cfg.tts_engine == p.id && !s.cfg.tts_base_url.is_empty() {
+        s.cfg.tts_base_url.clone()
+    } else {
+        p.base_url.clone()
+    }
+    s.edit_tts_key = ""
+    s.tts_has_key = voco.bridge.kc_has("tts.${p.id}")
+    s.tts_status = ""
+}
+
+fn resolve_llm_key(id: str) -> str needs { voco.bridge.VocoMac } {
+    let k = voco.bridge.kc_get("llm.${id}")
+    if !k.is_empty() { return k }
+    if id == "deepseek" {
+        return voco.bridge.kc_get("asr.deepseek")
+    }
+    ""
+}
+
+fn run_llm_call(s: AppState, action: voco.services.AiAction, transcript: str, selection: str) -> Result<str, str> needs { voco.bridge.VocoMac, std.sys.Process } {
+    let pid = s.cfg.default_provider
+    if pid.starts_with("cli-") {
+        let ag_path = ""
+        for i in 0..s.agents.len() {
+            if s.agents[i].id == pid { ag_path = s.agents[i].path.clone(); break }
+        }
+        let sys = voco.services.system_prompt_for(action)
+        let usr = voco.services.user_prompt_for(action, transcript, selection)
+        let prompt = "${sys}\n\n${usr}"
+        return voco.agents.run_agent_prompt(ag_path, pid, s.cfg.default_model, prompt)
+    }
+    let proto = voco.config.effective_provider_protocol(s.cfg, pid)
+    let base = voco.config.effective_provider_base_url(s.cfg, pid)
+    let model = voco.config.effective_provider_model(s.cfg, pid)
+    let url = voco.services.chat_endpoint(base, proto)?
+    let key = resolve_llm_key(pid)
+    let preset = voco.presets.find_llm_preset(pid)
+    let needs_k = if preset is .Some(p) { p.needs_key } else { true }
+    if needs_k && key.is_empty() {
+        return .Err("请先在「模型」中配置密钥")
+    }
+    let body = voco.services.build_llm_body(proto, model, action, transcript, selection)
+    let headers = if proto == "anthropic" {
+        "Content-Type: application/json\nx-api-key: ${key}\nanthropic-version: 2023-06-01"
+    } else if !key.is_empty() {
+        "Content-Type: application/json\nAuthorization: Bearer ${key}"
+    } else {
+        "Content-Type: application/json"
+    }
+    let (status, resp) = voco.bridge.http_post_json(url, headers, body, 15)
+    if proto == "anthropic" {
+        voco.services.parse_anthropic_reply(status, resp)
+    } else {
+        voco.services.parse_openai_reply(status, resp)
+    }
+}
+
+fn speak_with_current_tts(mut s: AppState, text: str, tag: str) needs { voco.bridge.VocoMac } {
+    let eng_id = s.cfg.tts_engine
+    let voice = s.cfg.tts_voice
+    let rate = s.cfg.tts_rate
+    if eng_id == "system" || eng_id == "edge" {
+        voco.bridge.with_cstr(text) { tc =>
+            voco.bridge.with_cstr(voice) { vc =>
+                voco.bridge.VocoMac.tts_speak_system(tc, vc, rate)
+            }
+        }
+        s.speaking = true
+        s.speaking_voice = tag.clone()
+        return
+    }
+    let (proto, preset_base, preset_model, needs_k) = match voco.presets.find_tts_preset(eng_id) {
+        .Some(p) => (p.protocol.clone(), p.base_url.clone(), p.model.clone(), p.needs_key)
+        .None => ("openai", "", "tts-1", true)
+    }
+    let base = if !s.cfg.tts_base_url.is_empty() { s.cfg.tts_base_url.clone() } else { preset_base }
+    let model = if !s.cfg.tts_model.is_empty() { s.cfg.tts_model.clone() } else { preset_model }
+    let key = voco.bridge.kc_get("tts.${eng_id}")
+    let eff_key = if !key.is_empty() { key }
+        else if eng_id == "deepseek" { resolve_llm_key("deepseek") } else { "" }
+    if needs_k && eff_key.is_empty() {
+        s.tts_status = "请先配置该引擎的 API Key"
+        return
+    }
+    let url = match voco.services.tts_endpoint(base, proto) {
+        .Ok(u) => u
+        .Err(_) => {
+            s.tts_status = "朗读接口地址无效"
+            return
+        }
+    }
+    let body = voco.services.build_tts_body(proto, model, voice, text, rate)
+    let headers = if !eff_key.is_empty() {
+        "Content-Type: application/json\nAuthorization: Bearer ${eff_key}"
+    } else {
+        "Content-Type: application/json"
+    }
+    let (status, audio) = voco.bridge.http_post_json_bytes(url, headers, body, 15)
+    if status == 200 && audio.len() > 128 {
+        voco.bridge.VocoMac.tts_play_bytes(audio.view_of(), audio.len().to_i32(), 1.0)
+        s.speaking = true
+        s.speaking_voice = tag.clone()
+        s.tts_status = "播放中"
+    } else {
+        s.tts_status = "朗读请求失败 (${status})"
+    }
+}
+
+fn handle_native_events(mut s: AppState) needs { voco.bridge.VocoMac, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let a_buf: Vec<u8> = Vec.filled(16_384, 0)
+    let b_buf: Vec<u8> = Vec.filled(16_384, 0)
+    for _ in 0..8u64 {
+        let int_v = 0i32
+        let kind = voco.bridge.VocoMac.poll_event(a_buf.view_of(), 16_384, b_buf.view_of(), 16_384, mut int_v)
+        if kind == voco.bridge.EV_NONE { break }
+        if kind == voco.bridge.EV_SHOW_WINDOW {
+            s.tab = .Dictate
+        } else if kind == voco.bridge.EV_OPEN_SETTINGS {
+            s.tab = .Basic
+        } else if kind == voco.bridge.EV_PERMS_CHANGED {
+            s.has_mic = (int_v & 1) != 0
+            s.has_ax = (int_v & 2) != 0
+        } else if kind == voco.bridge.EV_TTS_DONE {
+            s.speaking = false
+            s.speaking_voice = ""
+        } else if kind == voco.bridge.EV_TOGGLE_ENABLED {
+            s.cfg.enabled = !s.cfg.enabled
+            let _ = voco.config.save(s.cfg)
+            sync_native(s)
+        } else if kind == voco.bridge.EV_TOGGLE_PASTE {
+            s.cfg.paste_mode = if s.cfg.paste_mode == "auto" { "click" } else { "auto" }
+            let _ = voco.config.save(s.cfg)
+            sync_native(s)
+        } else if kind == voco.bridge.EV_TOGGLE_FLICK {
+            s.cfg.flick_enabled = !s.cfg.flick_enabled
+            let _ = voco.config.save(s.cfg)
+            sync_native(s)
+        } else if kind == voco.bridge.EV_SET_LANG {
+            let len = 0i32
+            for i in 0..16u64 { if a_buf[i] == 0 { len = i.to_i32(); break } }
+            let code = voco.bridge.buf_to_str(a_buf.view_of(), len)
+            if !code.is_empty() {
+                s.cfg.dictation_lang = code
+                let _ = voco.config.save(s.cfg)
+                sync_native(s)
+            }
+        } else if kind == voco.bridge.EV_CLEAR_HISTORY {
+            s.history.clear()
+            s.last_text = ""
+            sync_history(s)
+        } else if kind == voco.bridge.EV_SPEAK_LAST {
+            if !s.last_text.is_empty() {
+                speak_with_current_tts(mut s, s.last_text, "__last__")
+            }
+        } else if kind == voco.bridge.EV_TRANSCRIPT {
+            let len = 0i32
+            for i in 0..16_384u64 { if a_buf[i] == 0 { len = i.to_i32(); break } }
+            let text = voco.bridge.buf_to_str(a_buf.view_of(), len)
+            if !text.is_empty() {
+                let terms = voco.core.parse_vocabulary(s.cfg.asr_terms)
+                let fixed = voco.core.apply_local_spelling(text, terms)
+                s.last_text = fixed.clone()
+                s.history.save(fixed)
+                sync_history(s)
+                if voco.config.record_dictation_complete(mut s.cfg) {
+                    voco.bridge.with_cstr("已解锁「漫画 V」图标") { cs =>
+                        voco.bridge.VocoMac.hud_toast(cs)
+                    }
+                }
+                let _ = voco.config.save(s.cfg)
+            }
+        } else if kind == voco.bridge.EV_AI_REQUEST {
+            let alen = 0i32
+            for i in 0..16_384u64 { if a_buf[i] == 0 { alen = i.to_i32(); break } }
+            let blen = 0i32
+            for i in 0..16_384u64 { if b_buf[i] == 0 { blen = i.to_i32(); break } }
+            let tr = voco.bridge.buf_to_str(a_buf.view_of(), alen)
+            let sel = voco.bridge.buf_to_str(b_buf.view_of(), blen)
+            let act: voco.services.AiAction = if int_v == 1 { .Polish } else if int_v == 2 { .Translate } else { .Rewrite }
+            match run_llm_call(s, act, tr, sel) {
+                .Ok(out) => voco.bridge.with_cstr(out) { oc => voco.bridge.VocoMac.complete_ai(oc, c"") }
+                .Err(err) => {
+                    voco.bridge.with_cstr(tr) { tc =>
+                        voco.bridge.with_cstr(err) { ec => voco.bridge.VocoMac.complete_ai(tc, ec) }
+                    }
+                }
+            }
+        } else if kind == voco.bridge.EV_CLOUD_ASR_REQ {
+            let alen = 0i32
+            for i in 0..16_384u64 { if a_buf[i] == 0 { alen = i.to_i32(); break } }
+            let fallback_txt = voco.bridge.buf_to_str(a_buf.view_of(), alen)
+            let wav_buf: Vec<u8> = Vec.filled(4_000_000, 0)
+            let wav_len = 0i32
+            voco.bridge.VocoMac.get_last_wav(wav_buf.view_of(), 4_000_000, mut wav_len)
+            let pid = s.cfg.asr_provider
+            let (base, proto, preset_model) = match voco.presets.find_asr_preset(pid) {
+                .Some(p) => (p.base_url.clone(), p.protocol.clone(), p.model.clone())
+                .None => ("", "openai", "")
+            }
+            let model = if !s.cfg.asr_model.is_empty() { s.cfg.asr_model.clone() } else { preset_model }
+            let key = voco.bridge.kc_get("asr.${pid}")
+            let eff_key = if !key.is_empty() { key }
+                else if pid == "deepseek" { resolve_llm_key("deepseek") } else { "" }
+            if wav_len > 44 && !base.is_empty() {
+                let url = match voco.services.asr_endpoint(base, proto) {
+                    .Ok(u) => u
+                    .Err(_) => ""
+                }
+                if !url.is_empty() {
+                    let auth = if !eff_key.is_empty() { "Bearer ${eff_key}" } else { "" }
+                    let wav_slice: Vec<u8> = Vec.with_capacity<u8>(wav_len.to_u64())
+                    for i in 0..wav_len.to_u64() { wav_slice.push(wav_buf[i]) }
+                    let (status, body) = voco.bridge.http_upload_wav(url, auth, model, wav_slice.view_of(), 15)
+                    match voco.services.parse_asr_reply(status, body) {
+                        .Ok(txt) => voco.bridge.with_cstr(txt) { tc => voco.bridge.VocoMac.complete_cloud_asr(tc, c"") }
+                        .Err(err) => {
+                            voco.bridge.with_cstr(fallback_txt) { fc =>
+                                voco.bridge.with_cstr(err) { ec => voco.bridge.VocoMac.complete_cloud_asr(fc, ec) }
+                            }
+                        }
+                    }
+                } else {
+                    voco.bridge.with_cstr(fallback_txt) { fc => voco.bridge.VocoMac.complete_cloud_asr(fc, c"云端地址无效") }
+                }
+            } else {
+                voco.bridge.with_cstr(fallback_txt) { fc => voco.bridge.VocoMac.complete_cloud_asr(fc, c"") }
+            }
+        }
+    }
+}
+
+fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { voco.bridge.VocoMac, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match move msg {
+        .Tick => {
+            if voco.bridge.VocoMac.should_quit() != 0 {
+                cmds.quit()
+                return move cmds
+            }
+            let bits = voco.bridge.VocoMac.get_status_code()
+            s.has_mic = (bits & 1) != 0
+            s.has_ax = (bits & 2) != 0
+            s.sv_ready = (bits & 4) != 0
+            if s.copied_install_ticks > 0 {
+                s.copied_install_ticks -= 1
+                if s.copied_install_ticks == 0 { s.copied_install_idx = 999 }
+            }
+            handle_native_events(mut s)
+            cmds.after(std.time.Duration { ns: 150_000_000 }, .Tick)
+        }
+        .SelectTab(t) => {
+            s.tab = t
+            s.basic_status = ""
+            if t is .Models && s.agents.is_empty() {
+                s.agents = voco.agents.scan_agents(s.cfg)
+            }
+        }
+        .SelectVoiceSub(t) => {
+            s.voice_tab = t
+            s.asr_status = ""
+            s.tts_status = ""
+        }
+        .ToggleEnabled => {
+            s.cfg.enabled = !s.cfg.enabled
+            let _ = voco.config.save(s.cfg)
+            sync_native(s)
+        }
+        .RequestMic => voco.bridge.VocoMac.request_mic_permission()
+        .RequestAx => voco.bridge.VocoMac.request_ax_permission()
+        .CopyLast => {
+            if !s.last_text.is_empty() {
+                voco.bridge.with_cstr(s.last_text) { cs => voco.bridge.VocoMac.clipboard_set(cs) }
+                s.copied = true
+                cmds.after(std.time.Duration { ns: 1_500_000_000 }, .ClearCopied)
+            }
+        }
+        .ClearCopied => s.copied = false
+        .ToggleSpeakLast => {
+            if s.speaking && s.speaking_voice == "__last__" {
+                voco.bridge.VocoMac.tts_stop()
+                s.speaking = false
+                s.speaking_voice = ""
+            } else if !s.last_text.is_empty() {
+                speak_with_current_tts(mut s, s.last_text, "__last__")
+            }
+        }
+        .CopyHistoryAt(i) => {
+            if i < s.history.entries.len() {
+                let txt = s.history.entries[i]
+                voco.bridge.with_cstr(txt) { cs => voco.bridge.VocoMac.clipboard_set(cs) }
+                s.last_text = txt.clone()
+                s.copied = true
+                cmds.after(std.time.Duration { ns: 1_500_000_000 }, .ClearCopied)
+            }
+        }
+        .ClearHistory => {
+            s.history.clear()
+            s.last_text = ""
+            sync_history(s)
+        }
+        .SetLang(i) => {
+            let langs = voco.presets.all_langs()
+            if i < langs.len() {
+                s.cfg.dictation_lang = langs[i].code()
+                let _ = voco.config.save(s.cfg)
+                sync_native(s)
+            }
+        }
+        .SetPasteAuto(is_auto) => {
+            s.cfg.paste_mode = if is_auto { "auto" } else { "click" }
+            let _ = voco.config.save(s.cfg)
+            sync_native(s)
+        }
+        .SetHotkey(i) => {
+            s.cfg.hotkey_trigger = match i { 0 => "right_option", 1 => "right_command", 2 => "fn", _ => "off" }
+            let _ = voco.config.save(s.cfg)
+            sync_native(s)
+        }
+        .SetHoldMs(ms) => {
+            s.cfg.hold_preset_ms = ms
+            let _ = voco.config.save(s.cfg)
+            sync_native(s)
+        }
+        .SetQuickBtn(i) => {
+            s.cfg.quick_button = match i { 0 => "side", 1 => "middle", _ => "off" }
+            let _ = voco.config.save(s.cfg)
+            sync_native(s)
+        }
+        .ToggleFlick => {
+            s.cfg.flick_enabled = !s.cfg.flick_enabled
+            let _ = voco.config.save(s.cfg)
+            sync_native(s)
+        }
+        .ToggleLaunchLogin => {
+            s.cfg.launch_at_login = !s.cfg.launch_at_login
+            voco.bridge.VocoMac.set_launch_at_login(if s.cfg.launch_at_login { 1 } else { 0 })
+            let _ = voco.config.save(s.cfg)
+        }
+        .ToggleHaptics => {
+            s.cfg.haptics_enabled = !s.cfg.haptics_enabled
+            let _ = voco.config.save(s.cfg)
+            sync_native(s)
+        }
+        .SaveProxy => {
+            s.cfg.proxy = s.edit_proxy.trim().clone()
+            let _ = voco.config.save(s.cfg)
+            sync_native(s)
+            s.basic_status = "✓ 已保存"
+        }
+        .SelectIconDefault => {
+            s.cfg.active_icon = "default"
+            let _ = voco.config.save(s.cfg)
+            apply_app_icon(s)
+        }
+        .SelectIconComic => {
+            if s.cfg.comic_unlocked {
+                s.cfg.active_icon = "comic"
+                let _ = voco.config.save(s.cfg)
+                apply_app_icon(s)
+            }
+        }
+        .UnlockComicFromTip => {
+            voco.config.unlock_comic_icon(mut s.cfg)
+            s.cfg.active_icon = "comic"
+            let _ = voco.config.save(s.cfg)
+            apply_app_icon(s)
+        }
+        .TapAboutLogo => {
+            s.logo_taps += 1
+            if s.logo_taps >= 5 {
+                s.logo_taps = 0
+                voco.config.unlock_comic_icon(mut s.cfg)
+                s.cfg.active_icon = if s.cfg.active_icon == "comic" { "default" } else { "comic" }
+                let _ = voco.config.save(s.cfg)
+                apply_app_icon(s)
+            }
+        }
+        .QuickDeepSeek => {
+            voco.config.apply_deepseek_everywhere(mut s.cfg)
+            let _ = voco.config.save(s.cfg)
+            sync_native(s)
+            load_llm_draft(mut s, 0)
+            load_asr_draft(mut s, 2)
+            load_tts_draft(mut s, 3)
+            s.llm_status = "✓ 已切换全局为 DeepSeek"
+        }
+        .ScanAgents => {
+            s.agents = voco.agents.scan_agents(s.cfg)
+            s.agent_status = ""
+            s.agent_status_idx = 999
+        }
+        .SetConcurrency(n) => {
+            s.cfg.cli_max_concurrency = voco.config.clamp_concurrency(n)
+            let _ = voco.config.save(s.cfg)
+        }
+        .ToggleAgentCatalog => s.catalog_open = !s.catalog_open
+        .PickAgentPath(i) => {
+            if i < s.agents.len() {
+                let picked = voco.bridge.pick_executable()
+                if !picked.is_empty() {
+                    let ag_id = s.agents[i].id.clone()
+                    voco.config.upsert_provider(mut s.cfg, voco.config.SavedProvider {
+                        id: ag_id
+                        protocol: "cli"
+                        base_url: ""
+                        model: ""
+                        cli_path: picked
+                        effort: ""
+                    })
+                    let _ = voco.config.save(s.cfg)
+                    s.agents = voco.agents.scan_agents(s.cfg)
+                    s.agent_status_idx = i
+                    s.agent_status = "✓ 已更新路径"
+                }
+            }
+        }
+        .TestAgent(i) => {
+            if i < s.agents.len() {
+                let ag = s.agents[i]
+                s.agent_status_idx = i
+                match voco.agents.run_agent_prompt(ag.path, ag.id, "", "Reply OK only.") {
+                    .Ok(_) => s.agent_status = "✓ 连接正常"
+                    .Err(e) => s.agent_status = e
+                }
+            }
+        }
+        .SetAgentDefault(i) => {
+            if i < s.agents.len() {
+                s.cfg.default_provider = s.agents[i].id.clone()
+                s.cfg.default_model = ""
+                let _ = voco.config.save(s.cfg)
+                s.agent_status_idx = i
+                s.agent_status = "✓ 已设为默认"
+            }
+        }
+        .CopyAgentInstall(i) => {
+            let all = voco.presets.agent_presets()
+            if i < all.len() {
+                voco.bridge.with_cstr(all[i].install_cmd) { cs => voco.bridge.VocoMac.clipboard_set(cs) }
+                s.copied_install_idx = i
+                s.copied_install_ticks = 12
+            }
+        }
+        .SelectLlmProvider(i) => load_llm_draft(mut s, i)
+        .SetCustomProtocol(is_ant) => s.edit_llm_protocol = if is_ant { "anthropic" } else { "openai" }
+        .PickLlmPresetModel(j) => {
+            let provs = voco.presets.llm_presets()
+            let cur = provs[s.selected_llm_idx]
+            if j < cur.models.len() {
+                s.edit_llm_model = cur.models[j].clone()
+            }
+        }
+        .SaveLlm(set_def) => {
+            let provs = voco.presets.llm_presets()
+            let cur = provs[s.selected_llm_idx]
+            match voco.services.validate_base_url(s.edit_llm_base) {
+                .Err(e) => s.llm_status = e
+                .Ok(clean_url) => {
+                    let k = s.edit_llm_key.trim().clone()
+                    if !k.is_empty() {
+                        if voco.bridge.kc_set("llm.${cur.id}", k) {
+                            s.llm_has_key = true
+                            s.edit_llm_key = ""
+                        }
+                    }
+                    let mdl = s.edit_llm_model.trim().clone()
+                    voco.config.upsert_provider(mut s.cfg, voco.config.SavedProvider {
+                        id: cur.id.clone()
+                        protocol: s.edit_llm_protocol.clone()
+                        base_url: clean_url
+                        model: mdl.clone()
+                        cli_path: ""
+                        effort: ""
+                    })
+                    if set_def {
+                        s.cfg.default_provider = cur.id.clone()
+                        s.cfg.default_model = mdl
+                    }
+                    let _ = voco.config.save(s.cfg)
+                    s.llm_status = if set_def { "✓ 已保存并设为默认" } else { "✓ 已保存" }
+                }
+            }
+        }
+        .TestLlm => {
+            let provs = voco.presets.llm_presets()
+            let cur = provs[s.selected_llm_idx]
+            let prev_def = s.cfg.default_provider.clone()
+            let prev_mdl = s.cfg.default_model.clone()
+            s.cfg.default_provider = cur.id.clone()
+            s.cfg.default_model = s.edit_llm_model.trim().clone()
+            let k = s.edit_llm_key.trim().clone()
+            if !k.is_empty() {
+                let _ = voco.bridge.kc_set("llm.${cur.id}", k)
+                s.llm_has_key = true
+                s.edit_llm_key = ""
+            }
+            voco.config.upsert_provider(mut s.cfg, voco.config.SavedProvider {
+                id: cur.id.clone()
+                protocol: s.edit_llm_protocol.clone()
+                base_url: s.edit_llm_base.trim().clone()
+                model: s.edit_llm_model.trim().clone()
+                cli_path: ""
+                effort: ""
+            })
+            let res = run_llm_call(s, .Ping, "OK", "")
+            s.cfg.default_provider = prev_def
+            s.cfg.default_model = prev_mdl
+            match res {
+                .Ok(_) => s.llm_status = "✓ 连接成功"
+                .Err(e) => s.llm_status = e
+            }
+        }
+        .ClearLlmKey => {
+            let provs = voco.presets.llm_presets()
+            let cur = provs[s.selected_llm_idx]
+            let _ = voco.bridge.kc_del("llm.${cur.id}")
+            s.llm_has_key = false
+            s.llm_status = "已清除密钥"
+        }
+        .SetAsrModeCloud(is_cloud) => {
+            s.cfg.asr_mode = if is_cloud { "cloud" } else { "local" }
+            if !is_cloud {
+                s.cfg.asr_provider = "local"
+            } else if s.cfg.asr_provider == "local" {
+                s.cfg.asr_provider = "doubao"
+                load_asr_draft(mut s, 1)
+            }
+            let _ = voco.config.save(s.cfg)
+            sync_native(s)
+        }
+        .SelectAsrProvider(i) => load_asr_draft(mut s, i)
+        .ToggleAsrProofread => {
+            s.cfg.asr_proofread = !s.cfg.asr_proofread
+            let _ = voco.config.save(s.cfg)
+        }
+        .SaveAsr => {
+            if s.cfg.asr_mode != "cloud" {
+                s.cfg.asr_terms = s.edit_asr_terms.clone()
+                let _ = voco.config.save(s.cfg)
+                sync_native(s)
+                s.asr_status = "✓ 已保存"
+            } else {
+                let presets = voco.presets.asr_presets()
+                let cur = presets[s.selected_asr_idx]
+                let k = s.edit_asr_key.trim().clone()
+                if !k.is_empty() {
+                    let _ = voco.bridge.kc_set("asr.${cur.id}", k)
+                    s.asr_has_key = true
+                    s.edit_asr_key = ""
+                }
+                s.cfg.asr_provider = cur.id.clone()
+                s.cfg.asr_model = s.edit_asr_model.trim().clone()
+                s.cfg.asr_workspace = s.edit_asr_ws.trim().clone()
+                let _ = voco.config.save(s.cfg)
+                sync_native(s)
+                s.asr_status = "✓ 已保存并启用"
+            }
+        }
+        .ClearAsrKey => {
+            let presets = voco.presets.asr_presets()
+            let cur = presets[s.selected_asr_idx]
+            let _ = voco.bridge.kc_del("asr.${cur.id}")
+            s.asr_has_key = false
+            s.asr_status = "已清除密钥"
+        }
+        .SelectTtsEngine(i) => load_tts_draft(mut s, i)
+        .PickTtsVoice(j) => {
+            let engines = voco.presets.tts_presets()
+            let cur = engines[s.selected_tts_idx]
+            if j < cur.voices.len() {
+                let vid = cur.voices[j].id.clone()
+                if s.speaking && s.speaking_voice == vid {
+                    voco.bridge.VocoMac.tts_stop()
+                    s.speaking = false
+                    s.speaking_voice = ""
+                    return move cmds
+                }
+                s.edit_tts_voice = vid.clone()
+                s.cfg.tts_engine = cur.id.clone()
+                s.cfg.tts_voice = vid.clone()
+                s.cfg.tts_model = cur.model.clone()
+                s.cfg.tts_base_url = s.edit_tts_base.trim().clone()
+                let _ = voco.config.save(s.cfg)
+                speak_with_current_tts(mut s, voco.presets.preview_sample_text(vid), vid)
+            }
+        }
+        .SetTtsRate(i) => {
+            s.cfg.tts_rate = rate_from_idx(i)
+            let _ = voco.config.save(s.cfg)
+            s.tts_status = "✓ 已更新语速"
+        }
+        .SaveTts => {
+            let engines = voco.presets.tts_presets()
+            let cur = engines[s.selected_tts_idx]
+            let k = s.edit_tts_key.trim().clone()
+            if !k.is_empty() {
+                let _ = voco.bridge.kc_set("tts.${cur.id}", k)
+                s.tts_has_key = true
+                s.edit_tts_key = ""
+            }
+            s.cfg.tts_engine = cur.id.clone()
+            s.cfg.tts_voice = s.edit_tts_voice.trim().clone()
+            s.cfg.tts_model = cur.model.clone()
+            s.cfg.tts_base_url = s.edit_tts_base.trim().clone()
+            let _ = voco.config.save(s.cfg)
+            s.tts_status = "✓ 已保存"
+        }
+        .ClearTtsKey => {
+            let engines = voco.presets.tts_presets()
+            let cur = engines[s.selected_tts_idx]
+            let _ = voco.bridge.kc_del("tts.${cur.id}")
+            s.tts_has_key = false
+            s.tts_status = "已清除密钥"
+        }
+        .OpenUrl(i) => {
+            let url = author_url(i)
+            voco.bridge.with_cstr(url) { cs => voco.bridge.VocoMac.open_url(cs) }
+        }
+        .EditField { field, value } => {
+            match field {
+                .Proxy => s.edit_proxy = move value
+                .LlmBaseUrl => s.edit_llm_base = move value
+                .LlmModel => s.edit_llm_model = move value
+                .LlmKey => s.edit_llm_key = move value
+                .AsrWorkspace => s.edit_asr_ws = move value
+                .AsrModel => s.edit_asr_model = move value
+                .AsrTerms => s.edit_asr_terms = move value
+                .AsrKey => s.edit_asr_key = move value
+                .TtsVoice => s.edit_tts_voice = move value
+                .TtsBaseUrl => s.edit_tts_base = move value
+                .TtsKey => s.edit_tts_key = move value
+            }
+        }
+    }
+    move cmds
+}
+
+fn upload_png(mut sh: ui.Window, path: str) -> ui.ImageId needs { ui.WindowHost, voco.bridge.VocoMac } {
+    let max_bytes = 256u64 * 256u64 * 4u64
+    let rgba: Vec<u8> = Vec.filled(max_bytes, 0)
+    let w = 0i32
+    let h = 0i32
+    let bytes_len = 0i32
+    voco.bridge.with_cstr(path) { cs =>
+        bytes_len = voco.bridge.VocoMac.load_png_rgba(cs, rgba.view_of(), max_bytes.to_i32(), mut w, mut h)
+    }
+    if bytes_len > 0 && w > 0 && h > 0 {
+        sh.upload_image(rgba.view_of(), w.to_u64(), h.to_u64())
+    } else {
+        ui.ImageId.none()
+    }
+}
+
+fn initial_tab_from_args() -> AppTab needs { std.sys.Env } {
+    let args = std.os.args()
+    for i in 0..args.len() {
+        match args[i] {
+            "--tab=basic" => return .Basic
+            "--tab=models" => return .Models
+            "--tab=voice" => return .Voice
+            "--tab=about" => return .About
+            _ => ()
+        }
+    }
+    .Dictate
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, voco.bridge.VocoMac, std.sys.Host } {
+        let mode = ui.SurfaceMode.Standard { min_w_pt: 440.0, min_h_pt: 540.0 }
+        let sh = ui.Window.open(480.0, 680.0, "Voco", .Dark, mode)
+        if !sh.is_open() { return 2u8 }
+        defer sh.close()
+
+        let res_dir = voco.bridge.resource_dir()
+        let imgs = VocoImages {
+            icon_default: upload_png(mut sh, "${res_dir}/assets/voco-icon-default-256.png")
+            icon_comic: upload_png(mut sh, "${res_dir}/assets/voco-icon-comic-256.png")
+            qr_wechat: upload_png(mut sh, "${res_dir}/assets/about-wechat-qr-256.png")
+            qr_reward: upload_png(mut sh, "${res_dir}/assets/about-reward-qr-256.png")
+        }
+
+        let cfg = voco.config.load()
+        let state = AppState {
+            tab: initial_tab_from_args()
+            cfg: move cfg
+            imgs
+            res_dir: move res_dir
+            edit_proxy: ""
+        }
+        state.edit_proxy = state.cfg.proxy.clone()
+        state.edit_asr_terms = state.cfg.asr_terms.clone()
+
+        // Match saved selections
+        let llm_list = voco.presets.llm_presets()
+        let llm_idx = 0u64
+        for i in 0..llm_list.len() {
+            if llm_list[i].id == state.cfg.default_provider { llm_idx = i; break }
+        }
+        load_llm_draft(mut state, llm_idx)
+
+        let asr_list = voco.presets.asr_presets()
+        let asr_idx = 1u64
+        for i in 0..asr_list.len() {
+            if asr_list[i].id == state.cfg.asr_provider && i > 0 { asr_idx = i; break }
+        }
+        load_asr_draft(mut state, asr_idx)
+
+        let tts_list = voco.presets.tts_presets()
+        let tts_idx = 0u64
+        for i in 0..tts_list.len() {
+            if tts_list[i].id == state.cfg.tts_engine { tts_idx = i; break }
+        }
+        load_tts_draft(mut state, tts_idx)
+
+        let bits = voco.bridge.VocoMac.get_status_code()
+        state.has_mic = (bits & 1) != 0
+        state.has_ax = (bits & 2) != 0
+        state.sv_ready = (bits & 4) != 0
+
+        voco.bridge.VocoMac.init_runtime()
+        sync_native(state)
+        apply_app_icon(state)
+
+        if state.tab is .Models {
+            state.agents = voco.agents.scan_agents(state.cfg)
+        }
+
+        let scene = ui.Scene.new<Msg>(480.0, 680.0)
+        let init_cmds = ui.dispatch_prepare(mut scene)
+        init_cmds.after(std.time.Duration { ns: 150_000_000 }, .Tick)
+        ui.dispatch_enqueue(mut scene, move init_cmds)
+        sh.run_with(mut scene, mut state, 120u64, voco.ui_views.draw, |mut s, move m, move cmds| {
+            on_msg(mut s, move m, move cmds)
+        })
+        voco.bridge.VocoMac.shutdown_runtime()
+        0u8
+    }
+}

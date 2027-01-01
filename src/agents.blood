@@ -1,0 +1,204 @@
+namespace voco.agents
+
+pub struct DetectedAgent {
+    pub id: str
+    pub name: str
+    pub exe: str
+    pub path: str
+    pub version: str
+    pub custom_path: bool
+    pub status: str
+    pub login_cmd: str
+    pub install_cmd: str
+}
+
+fn search_dirs() -> Vec<str> needs { std.sys.Env } {
+    let dirs: Vec<str> = []
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    dirs.push("/opt/homebrew/bin")
+    dirs.push("/usr/local/bin")
+    if !home.is_empty() {
+        dirs.push("${home}/.local/bin")
+        dirs.push("${home}/.npm-global/bin")
+        dirs.push("${home}/.cargo/bin")
+        dirs.push("${home}/.bun/bin")
+        dirs.push("${home}/.volta/bin")
+        dirs.push("${home}/.blood/bin")
+        dirs.push("${home}/.nvm/current/bin")
+    }
+    if std.sys.Env.var_non_empty("PATH") is .Some(p) {
+        let parts = p.split(":")
+        for i in 0..parts.len() {
+            let d = parts[i].trim()
+            if !d.is_empty() {
+                let exists = false
+                for j in 0..dirs.len() {
+                    if dirs[j] == d { exists = true; break }
+                }
+                if !exists { dirs.push(d.clone()) }
+            }
+        }
+    }
+    move dirs
+}
+
+fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+fn locate_exe(exe: str, custom: str, dirs: Vec<str>) -> (str, bool) needs { std.sys.Fs } {
+    if !custom.trim().is_empty() {
+        let c = custom.trim().clone()
+        if file_exists(c) { return (c, true) }
+    }
+    for i in 0..dirs.len() {
+        let candidate = "${dirs[i]}/${exe}"
+        if file_exists(candidate) {
+            return (candidate, false)
+        }
+    }
+    ("", false)
+}
+
+fn clean_version(raw: str) -> str {
+    let first = raw.trim()
+    let lines = first.lines()
+    let line = if lines.len() > 0 { lines[0].trim() } else { first }
+    let trimmed = try {
+        let paren = line.find("(")?
+        line[0..paren].trim()
+    } catch { NotFound {} => line }
+    if trimmed.len() > 28 {
+        "${trimmed[0..28]}…"
+    } else {
+        trimmed.clone()
+    }
+}
+
+fn probe_version(path: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(path)
+    std.sys.arg(mut cmd, "--version")
+    std.sys.timeout(mut cmd, 2_000_000_000u64)
+    let out = std.sys.run_bytes(cmd, 4096u64) catch { _ => return "" }
+    let text = out.stdout.to_str() catch { _ => "" }
+    if !text.trim().is_empty() {
+        clean_version(text)
+    } else {
+        let err = out.stderr.to_str() catch { _ => "" }
+        clean_version(err)
+    }
+}
+
+pub fn scan_agents(cfg: voco.config.AppConfig) -> Vec<DetectedAgent> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let dirs = search_dirs()
+    let catalog = voco.presets.agent_presets()
+    let found: Vec<DetectedAgent> = []
+    for i in 0..catalog.len() {
+        let a = catalog[i]
+        let override_path = if voco.config.get_saved_provider(cfg, a.id) is .Some(sp) {
+            sp.cli_path.clone()
+        } else {
+            ""
+        }
+        let (path, is_custom) = locate_exe(a.exe, override_path, dirs)
+        if !path.is_empty() {
+            let ver = probe_version(path)
+            found.push(DetectedAgent {
+                id: a.id.clone()
+                name: a.name.clone()
+                exe: a.exe.clone()
+                path: move path
+                version: move ver
+                custom_path: is_custom
+                status: "ready"
+                login_cmd: a.login_cmd.clone()
+                install_cmd: a.install_cmd.clone()
+            })
+        }
+    }
+    move found
+}
+
+pub fn build_prompt_args(agent_id: str, model: str, prompt: str) -> Vec<str> {
+    let args: Vec<str> = []
+    match agent_id {
+        "cli-claude" => {
+            args.push("-p")
+            args.push(prompt.clone())
+            if !model.trim().is_empty() {
+                args.push("--model")
+                args.push(model.trim().clone())
+            }
+        }
+        "cli-codex" => {
+            args.push("exec")
+            if !model.trim().is_empty() {
+                args.push("-m")
+                args.push(model.trim().clone())
+            }
+            args.push(prompt.clone())
+        }
+        "cli-gemini" => {
+            args.push("-p")
+            args.push(prompt.clone())
+            if !model.trim().is_empty() {
+                args.push("-m")
+                args.push(model.trim().clone())
+            }
+        }
+        "cli-opencode" | "cli-kilo" => {
+            args.push("run")
+            if !model.trim().is_empty() {
+                args.push("-m")
+                args.push(model.trim().clone())
+            }
+            args.push(prompt.clone())
+        }
+        _ => {
+            args.push("-p")
+            args.push(prompt.clone())
+        }
+    }
+    move args
+}
+
+/// Executes a local CLI Agent headless prompt with a 25s timeout.
+pub fn run_agent_prompt(agent_path: str, agent_id: str, model: str, prompt: str) -> Result<str, str> needs { std.sys.Process } {
+    if agent_path.trim().is_empty() {
+        return .Err("未找到该 Agent 可执行文件")
+    }
+    let cmd = std.sys.command(agent_path)
+    let args = build_prompt_args(agent_id, model, prompt)
+    for i in 0..args.len() {
+        std.sys.arg(mut cmd, args[i])
+    }
+    std.sys.timeout(mut cmd, 25_000_000_000u64)
+    let out = std.sys.run_bytes(cmd, 262_144u64) catch { _ => return .Err("调用 Agent 进程失败") }
+    let text = (out.stdout.to_str() catch { _ => "" }).trim().clone()
+    if text.is_empty() {
+        let err = (out.stderr.to_str() catch { _ => "" }).trim().clone()
+        if !err.is_empty() {
+            .Err(clean_version(err))
+        } else {
+            .Err("Agent 返回为空")
+        }
+    } else {
+        .Ok(text)
+    }
+}
+
+test "build prompt args for major cli agents" {
+    let claude = build_prompt_args("cli-claude", "sonnet", "hello")
+    assert(claude.len() == 4)
+    assert(claude[0] == "-p")
+    assert(claude[2] == "--model")
+
+    let codex = build_prompt_args("cli-codex", "o4-mini", "hi")
+    assert(codex[0] == "exec")
+    assert(codex[1] == "-m")
+
+    let opencode = build_prompt_args("cli-opencode", "", "test")
+    assert(opencode.len() == 2)
+    assert(opencode[0] == "run")
+}

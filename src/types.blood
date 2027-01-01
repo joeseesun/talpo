@@ -1,0 +1,169 @@
+namespace voco
+
+@derive(Copy, Eq)
+pub enum AppTab {
+    Dictate
+    Basic
+    Models
+    Voice
+    About
+}
+
+@derive(Copy, Eq)
+pub enum VoiceSubTab {
+    Asr
+    Tts
+}
+
+@derive(Copy, Eq)
+pub enum FieldId {
+    Proxy
+    LlmBaseUrl
+    LlmModel
+    LlmKey
+    AsrWorkspace
+    AsrModel
+    AsrTerms
+    AsrKey
+    TtsVoice
+    TtsBaseUrl
+    TtsKey
+}
+
+pub enum Msg {
+    Tick
+    SelectTab(AppTab)
+    SelectVoiceSub(VoiceSubTab)
+    ToggleEnabled
+    RequestMic
+    RequestAx
+    CopyLast
+    ClearCopied
+    ToggleSpeakLast
+    CopyHistoryAt(u64)
+    ClearHistory
+
+    // Basic
+    SetLang(u64)
+    SetPasteAuto(bool)
+    SetHotkey(u64)
+    SetHoldMs(u64)
+    SetQuickBtn(u64)
+    ToggleFlick
+    ToggleLaunchLogin
+    ToggleHaptics
+    SaveProxy
+
+    // Icons
+    SelectIconDefault
+    SelectIconComic
+    UnlockComicFromTip
+    TapAboutLogo
+
+    // Models & Agents
+    QuickDeepSeek
+    ScanAgents
+    SetConcurrency(u64)
+    ToggleAgentCatalog
+    PickAgentPath(u64)
+    TestAgent(u64)
+    SetAgentDefault(u64)
+    CopyAgentInstall(u64)
+
+    SelectLlmProvider(u64)
+    SetCustomProtocol(bool)
+    PickLlmPresetModel(u64)
+    TestLlm
+    SaveLlm(bool)
+    ClearLlmKey
+
+    // ASR
+    SetAsrModeCloud(bool)
+    SelectAsrProvider(u64)
+    ToggleAsrProofread
+    SaveAsr
+    ClearAsrKey
+
+    // TTS
+    SelectTtsEngine(u64)
+    PickTtsVoice(u64)
+    SetTtsRate(u64)
+    SaveTts
+    ClearTtsKey
+
+    // Links & text edits
+    OpenUrl(u64)
+    EditField { field: FieldId, value: str }
+}
+
+@derive(Copy)
+pub struct VocoImages {
+    pub icon_default: ui.ImageId
+    pub icon_comic: ui.ImageId
+    pub qr_wechat: ui.ImageId
+    pub qr_reward: ui.ImageId
+}
+
+pub struct AppState {
+    pub tab: AppTab = .Dictate
+    pub voice_tab: VoiceSubTab = .Asr
+    pub cfg: voco.config.AppConfig = voco.config.AppConfig {}
+    pub history: voco.core.TranscriptHistory = voco.core.TranscriptHistory {}
+    pub agents: Vec<voco.agents.DetectedAgent> = []
+    pub imgs: VocoImages = VocoImages {
+        icon_default: ui.ImageId.none()
+        icon_comic: ui.ImageId.none()
+        qr_wechat: ui.ImageId.none()
+        qr_reward: ui.ImageId.none()
+    }
+    pub res_dir: str = ""
+    pub has_mic: bool = false
+    pub has_ax: bool = false
+    pub sv_ready: bool = false
+    pub last_text: str = ""
+    pub copied: bool = false
+    pub speaking: bool = false
+    pub speaking_voice: str = ""
+    pub catalog_open: bool = false
+    pub logo_taps: u64 = 0
+
+    // Draft fields
+    pub edit_proxy: str = ""
+    pub selected_llm_idx: u64 = 0
+    pub edit_llm_base: str = ""
+    pub edit_llm_model: str = ""
+    pub edit_llm_protocol: str = "openai"
+    pub edit_llm_key: str = ""
+    pub llm_has_key: bool = false
+
+    pub selected_asr_idx: u64 = 0
+    pub edit_asr_ws: str = ""
+    pub edit_asr_model: str = ""
+    pub edit_asr_terms: str = ""
+    pub edit_asr_key: str = ""
+    pub asr_has_key: bool = false
+
+    pub selected_tts_idx: u64 = 0
+    pub edit_tts_voice: str = ""
+    pub edit_tts_base: str = ""
+    pub edit_tts_key: str = ""
+    pub tts_has_key: bool = false
+
+    // Proximity status messages
+    pub basic_status: str = ""
+    pub agent_status: str = ""
+    pub agent_status_idx: u64 = 999
+    pub llm_status: str = ""
+    pub asr_status: str = ""
+    pub tts_status: str = ""
+    pub copied_install_idx: u64 = 999
+    pub copied_install_ticks: u64 = 0
+}
+
+pub fn active_icon_img(s: AppState) -> ui.ImageId {
+    if s.cfg.active_icon == "comic" && s.cfg.comic_unlocked && !ui.ImageId.is_none(s.imgs.icon_comic) {
+        s.imgs.icon_comic
+    } else {
+        s.imgs.icon_default
+    }
+}

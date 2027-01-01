@@ -1,26 +1,35 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
+export PATH="$HOME/.local/blood:$PATH"
+
 dest="${1:-$PWD/build}"
 mkdir -p "$dest"
-stage="$(mktemp -d "$dest/.talpo.XXXXXX")"
+stage="$(mktemp -d "$dest/.voco.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-app="$stage/talpo.app"
-mkdir -p "$app/Contents/"{MacOS,Resources} "$stage/talpo.iconset"
+app="$stage/Voco.app"
+mkdir -p "$app/Contents/"{MacOS,Resources,Resources/assets,Resources/SenseVoice} "$stage/Voco.iconset"
+
 cp Info.plist "$app/Contents/"
-cp -R Brand "$app/Contents/Resources/"
-swiftc Sources/Art.swift Tests/Icon.swift -o "$stage/makeicon"
-"$stage/makeicon" "$stage/talpo.iconset"
-iconutil --convert icns "$stage/talpo.iconset" --output "$app/Contents/Resources/talpo.icns"
-source Native/prepare.sh "$stage"
-mkdir -p "$app/Contents/Resources/SenseVoice"
+
+# Generate Voco.icns from default metallic V icon
+for sz in 16 32 128 256 512; do
+  sips -z "$sz" "$sz" assets/voco-icon-default.png --out "$stage/Voco.iconset/icon_${sz}x${sz}.png" >/dev/null
+  sips -z $((sz * 2)) $((sz * 2)) assets/voco-icon-default.png --out "$stage/Voco.iconset/icon_${sz}x${sz}@2x.png" >/dev/null
+done
+iconutil --convert icns "$stage/Voco.iconset" --output "$app/Contents/Resources/Voco.icns"
+
+# Prepare SherpaONNX SDK + verify SenseVoice assets
+bash Native/prepare.sh
+assets="$PWD/../talpo-assets"
 cp "$assets/model.int8.onnx" "$assets/tokens.txt" "$app/Contents/Resources/SenseVoice/"
+cp assets/*-256.png "$app/Contents/Resources/assets/"
 cp -R Native/Notices "$app/Contents/Resources/"
-swiftc -swift-version 5 -O -target arm64-apple-macos26.0 Sources/*.swift "${native[@]}" -o "$app/Contents/MacOS/talpo"
+
+# Build release Blood binary
+blood build --release voco.main -o "$app/Contents/MacOS/Voco"
+
 bash local-sign.sh "$app"
-codesign --verify --strict "$app"
-if [[ -e "$dest/talpo.app" ]]; then
-  echo "Choose an empty destination to avoid overwriting talpo.app."; exit 1
-fi
-mv "$app" "$dest/"
-echo "Built $dest/talpo.app"
+rm -rf "$dest/Voco.app"
+mv "$app" "$dest/Voco.app"
+echo "Built $dest/Voco.app"

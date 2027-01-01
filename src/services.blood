@@ -1,0 +1,253 @@
+namespace voco.services
+
+@derive(Copy, Eq, Show)
+pub enum AiAction {
+    Polish
+    Translate
+    Rewrite
+    Proofread
+    Ping
+}
+
+pub fn AiAction.label(a: AiAction) -> str {
+    match a {
+        .Polish => "润色中…"
+        .Translate => "翻译中…"
+        .Rewrite => "改写中…"
+        .Proofread => "精校中…"
+        .Ping => "测试中…"
+    }
+}
+
+pub fn validate_base_url(raw: str) -> Result<str, str> {
+    let t = raw.trim().clone()
+    while (t.ends_with("/")) {
+        t = t[0..t.len() - 1].clone()
+    }
+    if t.is_empty() {
+        return .Err("接口地址不能为空")
+    }
+    let is_https = t.starts_with("https://")
+    let is_local_http = t.starts_with("http://127.0.0.1") || t.starts_with("http://localhost")
+    if !is_https && !is_local_http {
+        return .Err("仅支持 HTTPS 或本机 localhost/127.0.0.1")
+    }
+    .Ok(t)
+}
+
+pub fn chat_endpoint(base_url: str, protocol: str) -> Result<str, str> {
+    let base = validate_base_url(base_url)?
+    if protocol == "anthropic" {
+        if base.ends_with("/v1/messages") {
+            .Ok(base)
+        } else if base.ends_with("/v1") {
+            .Ok("${base}/messages")
+        } else {
+            .Ok("${base}/v1/messages")
+        }
+    } else {
+        if base.ends_with("/chat/completions") {
+            .Ok(base)
+        } else {
+            .Ok("${base}/chat/completions")
+        }
+    }
+}
+
+pub fn asr_endpoint(base_url: str, protocol: str) -> Result<str, str> {
+    let base = validate_base_url(base_url)?
+    if protocol == "deepseek" {
+        if base.ends_with("/tools/asr") {
+            .Ok(base)
+        } else if base.ends_with("/v1") {
+            .Ok("${base}/tools/asr")
+        } else {
+            .Ok("${base}/v1/tools/asr")
+        }
+    } else {
+        if base.ends_with("/audio/transcriptions") {
+            .Ok(base)
+        } else {
+            .Ok("${base}/audio/transcriptions")
+        }
+    }
+}
+
+pub fn tts_endpoint(base_url: str, protocol: str) -> Result<str, str> {
+    let base = validate_base_url(base_url)?
+    if protocol == "deepseek" {
+        if base.ends_with("/tools/tts") {
+            .Ok(base)
+        } else if base.ends_with("/v1") {
+            .Ok("${base}/tools/tts")
+        } else {
+            .Ok("${base}/v1/tools/tts")
+        }
+    } else if protocol == "openai" {
+        if base.ends_with("/audio/speech") {
+            .Ok(base)
+        } else {
+            .Ok("${base}/audio/speech")
+        }
+    } else if protocol == "minimax" {
+        if base.ends_with("/t2a_v2") {
+            .Ok(base)
+        } else {
+            .Ok("${base}/t2a_v2")
+        }
+    } else {
+        .Ok(base)
+    }
+}
+
+pub fn json_escape(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '"' { out.push("\\\"") }
+        else if b == '\\' { out.push("\\\\") }
+        else if b == '\n' { out.push("\\n") }
+        else if b == '\r' { out.push("\\r") }
+        else if b == '\t' { out.push("\\t") }
+        else if b < 0x20 { out.push(" ") }
+        else { out.push(s[i..i + 1]) }
+    }
+    out
+}
+
+pub fn system_prompt_for(action: AiAction) -> str {
+    match action {
+        .Polish => "Clean up the dictated transcript. Remove filler words (e.g., 嗯, 那个, 就是, um, uh), resolve spoken self-corrections keeping only the final intent, fix punctuation, and keep paragraphs clear. Preserve the original language and technical terms. Output only the cleaned text."
+        .Translate => "Translate the text: if it is primarily Chinese, translate into natural idiomatic English; if primarily English or another language, translate into natural idiomatic Simplified Chinese. Preserve technical terms. Output only the translated text."
+        .Rewrite => "Apply the user's spoken instruction to the selected text. Output only the replacement text with no surrounding quotes, markdown fences, or commentary."
+        .Proofread => "Fix obvious homophone typos and technical term casing in this Chinese/English transcript without changing meaning or structure. Output only the corrected text."
+        .Ping => "Reply with OK only."
+    }
+}
+
+pub fn user_prompt_for(action: AiAction, transcript: str, selection: str) -> str {
+    match action {
+        .Rewrite => "Selected text:\n${selection}\n\nInstruction:\n${transcript}"
+        .Ping => "OK"
+        _ => transcript.clone()
+    }
+}
+
+pub fn build_llm_body(protocol: str, model: str, action: AiAction, transcript: str, selection: str) -> str {
+    let sys = json_escape(system_prompt_for(action))
+    let usr = json_escape(user_prompt_for(action, transcript, selection))
+    let mdl = json_escape(model)
+    if protocol == "anthropic" {
+        "{\"model\":\"${mdl}\",\"max_tokens\":1024,\"system\":\"${sys}\",\"messages\":[{\"role\":\"user\",\"content\":\"${usr}\"}]}"
+    } else {
+        "{\"model\":\"${mdl}\",\"temperature\":0.2,\"messages\":[{\"role\":\"system\",\"content\":\"${sys}\"},{\"role\":\"user\",\"content\":\"${usr}\"}]}"
+    }
+}
+
+pub fn parse_openai_reply(status: i32, body: str) -> Result<str, str> {
+    if status == 401 || status == 403 { return .Err("密钥无效或无权限") }
+    if status == 402 { return .Err("账户余额不足") }
+    if status == 429 { return .Err("请求过于频繁") }
+    if status != 200 { return .Err("服务不可用 (${status})") }
+    let raw = std.bytes.of_str(body)
+    let c = std.json.Cursor.new(raw.view_of())
+    try {
+        let choices = c.field("choices")?
+        let first = choices.index(0)?
+        let msg = first.field("message")?
+        let text = msg.field("content")?.as_str()?
+        let trimmed = text.trim().clone()
+        if trimmed.is_empty() { .Err("返回内容为空") } else { .Ok(trimmed) }
+    } catch { _ => .Err("无法解析模型返回") }
+}
+
+pub fn parse_anthropic_reply(status: i32, body: str) -> Result<str, str> {
+    if status == 401 || status == 403 { return .Err("Claude 密钥无效") }
+    if status == 429 { return .Err("请求过于频繁") }
+    if status != 200 { return .Err("Claude 服务不可用 (${status})") }
+    let raw = std.bytes.of_str(body)
+    let c = std.json.Cursor.new(raw.view_of())
+    try {
+        let content = c.field("content")?
+        let first = content.index(0)?
+        let text = first.field("text")?.as_str()?
+        let trimmed = text.trim().clone()
+        if trimmed.is_empty() { .Err("返回内容为空") } else { .Ok(trimmed) }
+    } catch { _ => .Err("无法解析 Claude 返回") }
+}
+
+pub fn parse_asr_reply(status: i32, body: str) -> Result<str, str> {
+    if status == 401 || status == 403 { return .Err("ASR 密钥无效") }
+    if status == 402 { return .Err("ASR 余额不足") }
+    if status == 429 { return .Err("ASR 请求过频") }
+    if status != 200 { return .Err("ASR 不可用 (${status})") }
+    let raw = std.bytes.of_str(body)
+    let c = std.json.Cursor.new(raw.view_of())
+    try {
+        let text = c.field("text")?.as_str()?
+        let trimmed = text.trim().clone()
+        if trimmed.is_empty() { .Err("未识别到文字") } else { .Ok(trimmed) }
+    } catch { _ => .Err("无法解析 ASR 返回") }
+}
+
+pub fn build_tts_body(protocol: str, model: str, voice: str, text: str, rate: f64) -> str {
+    let txt = json_escape(text)
+    let v = json_escape(voice)
+    let m = json_escape(model)
+    let r = if rate < 0.5 { 0.5 } else if rate > 2.0 { 2.0 } else { rate }
+    match protocol {
+        "deepseek" => "{\"text\":\"${txt}\",\"voice\":\"${v}\"}"
+        "mimo" => "{\"model\":\"${m}\",\"input\":\"${txt}\",\"voice\":\"${v}\"}"
+        "qwen" => "{\"model\":\"${m}\",\"input\":{\"text\":\"${txt}\",\"voice\":\"${v}\"}}"
+        "minimax" => "{\"model\":\"${m}\",\"text\":\"${txt}\",\"voice_setting\":{\"voice_id\":\"${v}\",\"speed\":${r}}}"
+        "elevenlabs" => "{\"text\":\"${txt}\",\"model_id\":\"${m}\"}"
+        "doubao" => "{\"req_params\":{\"text\":\"${txt}\",\"speaker\":\"${v}\",\"audio_params\":{\"format\":\"mp3\",\"sample_rate\":24000}}}"
+        _ => "{\"model\":\"${m}\",\"input\":\"${txt}\",\"voice\":\"${v}\",\"speed\":${r}}"
+    }
+}
+
+pub fn validate_qwen_host(value: str) -> Result<str, str> {
+    let t = value.trim().clone()
+    if t.is_empty() { return .Err("请输入北京 Workspace ID 或域名") }
+    if t.starts_with("https://") { t = t[8..t.len()].clone() }
+    else if t.starts_with("wss://") { t = t[6..t.len()].clone() }
+    try {
+        let idx = t.find("/")?
+        t = t[0..idx].clone()
+    } catch { NotFound {} => () }
+    if !t.contains(".") {
+        t = "${t}.cn-beijing.maas.aliyuncs.com"
+    }
+    if t.ends_with(".cn-beijing.maas.aliyuncs.com") || t.ends_with(".ap-southeast-1.maas.aliyuncs.com") {
+        .Ok(t)
+    } else {
+        .Err("仅支持阿里云百炼北京/新加坡域名")
+    }
+}
+
+test "endpoint normalization and security checks" {
+    assert(chat_endpoint("https://api.deepseek.com/v1/", "openai") is .Ok("https://api.deepseek.com/v1/chat/completions"))
+    assert(chat_endpoint("https://api.anthropic.com", "anthropic") is .Ok("https://api.anthropic.com/v1/messages"))
+    assert(chat_endpoint("http://127.0.0.1:11434/v1", "openai") is .Ok("http://127.0.0.1:11434/v1/chat/completions"))
+    assert(chat_endpoint("http://evil.example.com/v1", "openai") is .Err(_))
+    assert(asr_endpoint("https://api.deepseek.com", "deepseek") is .Ok("https://api.deepseek.com/v1/tools/asr"))
+    assert(asr_endpoint("https://api.groq.com/openai/v1", "openai") is .Ok("https://api.groq.com/openai/v1/audio/transcriptions"))
+    assert(tts_endpoint("https://api.openai.com/v1", "openai") is .Ok("https://api.openai.com/v1/audio/speech"))
+}
+
+test "parse llm and asr replies" {
+    let ok_oai = parse_openai_reply(200, "{\"choices\":[{\"message\":{\"content\":\"  你好世界  \"}}]}")
+    assert(ok_oai is .Ok("你好世界"))
+    let bad_key = parse_openai_reply(401, "{}")
+    assert(bad_key is .Err(_))
+    let ok_ant = parse_anthropic_reply(200, "{\"content\":[{\"text\":\"OK\"}]}")
+    assert(ok_ant is .Ok("OK"))
+    let ok_asr = parse_asr_reply(200, "{\"text\":\" 测试转写 \"}")
+    assert(ok_asr is .Ok("测试转写"))
+}
+
+test "qwen workspace host validation" {
+    assert(validate_qwen_host("ws-abc123") is .Ok("ws-abc123.cn-beijing.maas.aliyuncs.com"))
+    assert(validate_qwen_host("wss://ws-abc123.ap-southeast-1.maas.aliyuncs.com/api-ws") is .Ok("ws-abc123.ap-southeast-1.maas.aliyuncs.com"))
+    assert(validate_qwen_host("example.com") is .Err(_))
+}

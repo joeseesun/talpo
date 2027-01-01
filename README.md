@@ -1,100 +1,30 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="Brand/talpo-logo-white.svg">
-    <img src="Brand/talpo-logo-black.svg" width="180" alt="talpo">
-  </picture>
-</p>
+# Voco
 
-<p align="center">
-  <strong>On-device dictation for Mac · 9 languages</strong>
-</p>
+极简 macOS 语音听写、AI 改写与朗读工具，使用 **Blood**（`v0.0.30`）原生 GUI + 轻量 Objective-C/C FFI 桥接重写。
 
-<p align="center">
-  <a href="https://github.com/2252scyii/talpo/releases/download/v1.9.5/talpo-1.9.5-apple-silicon.dmg"><img src="docs/download-mac.svg" width="248" height="46" alt="Download talpo 1.9.5 for Mac (DMG)"></a><br>
-  <sub>Apple silicon · macOS 26+ · 160 MiB · <a href="#install-the-dmg">Installation guide</a></sub>
-</p>
+## 核心特性
 
-<p align="center">
-  <img src="docs/demo.gif" width="640" alt="Hold the left mouse button and say “Coffee at 3?” Release to move the transcript with the cursor, then click the message field to paste.">
-</p>
+- **菜单栏常驻**：关闭窗口自动收起到菜单栏，不退出进程；支持全局热键（右 ⌥ / 右 ⌘ / Fn，双击锁定）、左键长按（0.5s / 0.8s / 1.5s）、鼠标侧键/中键与四向轻扫手势（↑ 润色 · → 翻译 · ← 保持粘贴 · ↓ 取消）。
+- **本机与云端双轨 ASR**：默认 Apple 实时听写 + SherpaONNX SenseVoiceSmall 本机精校；也支持豆包、DeepSeek、通义实时、硅基流动、Groq、OpenAI、智谱 GLM-ASR、阶跃星辰等云端服务。
+- **Sip 体系模型与 Agent 配置**：支持 24 款本机 CLI Agent 自动探测、自定义路径选择、并发上限调节（1–6），以及 21 个云端/本地 LLM 预设。
+- **Sip 体系 TTS 朗读**：支持系统语音、Edge、豆包、DeepSeek、通义 TTS、OpenAI、小米 MiMo、硅基流动、MiniMax、ElevenLabs 与自定义接口，点击音色即试听。
+- **安全与极简**：所有 API Key 仅存 macOS 钥匙串（`ai.qiaomu.voco`），配置文件不含任何密钥。
+- **可换解锁图标**：默认使用经典金属 V 图标；听写满 3 次（或点击关于页「已赞赏 · 解锁漫画 V」、连点关于页图标 5 次）即可切换漫画 V 图标。
 
-<p align="center">
-  Hold the left mouse button for 1.5 seconds. Speak when the mic is ready.<br>
-  Release and your words follow the cursor. Click a text field to paste.
-</p>
+## 构建与测试
 
-<p align="center">
-  <a href="#get-started">Get started</a> ·
-  <a href="docs/guide.md">Guide</a> ·
-  <a href="https://github.com/2252scyii/talpo/releases">Releases</a> ·
-  <a href="https://github.com/2252scyii/talpo/issues/new?template=bug.yml">Report&nbsp;a&nbsp;bug</a>
-</p>
-
-## Get started
-
-You need an Apple silicon Mac with **macOS 26 or later**. Local dictation works without an API key. The first use of a language may download speech assets.
-
-### Install the DMG
-
-[Download talpo 1.9.5](https://github.com/2252scyii/talpo/releases/download/v1.9.5/talpo-1.9.5-apple-silicon.dmg), open the DMG and drag **talpo** to **Applications**. The app is signed with Developer ID and notarized by Apple. The [release notes](https://github.com/2252scyii/talpo/releases/tag/v1.9.5) include the SHA-256 checksum.
-
-Save any History entries you need before quitting an older version. Allow **Microphone** for dictation and **Accessibility** for the gesture and text insertion. If you previously built from source, check both permissions after switching to the signed app.
-
-### Build from source
-
-Install Xcode Command Line Tools with the macOS 26 SDK. In Terminal, run
+依赖：[Blood `v0.0.30`](https://blood-lang.org/)（默认安装于 `~/.local/blood`）与 macOS Apple Silicon。
 
 ```sh
-git clone https://github.com/2252scyii/talpo.git
-cd talpo
-bash build.sh
-open build/talpo.app
+bash test.sh      # blood check && blood test && blood lint
+bash build.sh     # 构建并签名 build/Voco.app
+open build/Voco.app
 ```
 
-The first build downloads the speech model and native runtime, verifies checksums, and creates a local signing identity. Keep the adjacent `talpo-signing` folder private. To rebuild without overwriting an existing app, pass a fresh directory to `bash build.sh`.
+## 目录结构
 
-### Dictation languages
-
-English (US) is the default on a fresh install. The menu bar remembers the last selection. The interface is in English.
-
-| Language | Region | Language | Region | Language | Region |
-| --- | --- | --- | --- | --- | --- |
-| English | US | Mandarin | Mainland China | Japanese | Japan |
-| Korean | South Korea | Spanish | Spain | French | France |
-| German | Germany | Italian | Italy | Portuguese | Brazil |
-
-Select one language at a time in **Dictation Language**. macOS may download or refresh a model when you switch. If a download stalls, select another language or use **Retry** in the main window. The selection controls local recognition. Optional cloud services handle language detection independently.
-
-### Try your first sentence
-
-1. Allow **Microphone** to dictate and **Accessibility** for the mouse gesture and editor detection. You can test dictation inside talpo with microphone access alone.
-2. Choose **Dictation Language** in the menu bar. Hold the left mouse button still on a blank area for 1.5 seconds. When the ring fills and the waveform appears, speak.
-3. Release to stop. Move to a supported text field, wait for the preview to change, then click the field once. Press **Esc** to dismiss.
-
-Some custom editors do not expose a writable field. Use **History** in the menu bar to recall the last ten distinct transcripts. For manual paste, open **History → Copy Text**, choose a transcript and press **⌘V** in the editor. This replaces the clipboard. History clears when you quit.
-
-## Privacy
-
-| Mode | What leaves your Mac |
-| --- | --- |
-| Local (default) | Audio stays on the Mac. Apple provides live text. Mandarin also uses SenseVoiceSmall for a local final pass when available. |
-| Qwen Live | Sends audio and vocabulary to the selected cloud workspace as you speak. |
-| DeepSeek | Sends a completed recording after you release the mouse. |
-
-Cloud modes require your own API key, stored in macOS Keychain. Provider fees may apply. Canceling cannot retract data already sent. See the [transcription guide](docs/guide.md#transcription-options) for limitations and fallback behavior.
-
-Where supported, talpo inserts text directly. For editors that require a paste, it temporarily uses the clipboard and restores its previous contents unless you copy something new. Clipboard managers may keep a copy. talpo never presses Return.
-
-## Feedback
-
-Choose **Report a Bug…** in the menu bar or open the [bug report form](https://github.com/2252scyii/talpo/issues/new?template=bug.yml). Include the version, target app, language and steps to reproduce. Use an invented sentence. Keep private transcripts, audio, keys and workspace IDs out of public reports.
-
-## Development
-
-Run `bash test.sh` from a signed-in macOS desktop session. It exercises English and Mandarin speech with synthetic audio, local recognition, gestures, history, editor detection, clipboard restoration and animation. Cloud tests use fixtures. See [Contributing](CONTRIBUTING.md) and [Pointer feedback](REHEARSAL.md).
-
-## License
-
-The original code is available under the [MIT License](LICENSE). The talpo name and logo identify the official project. Please use distinctive branding for independently distributed forks. The license grants no trademark rights.
-
-The native header, runtime and model have [separate notices](Native/Notices/Sources.txt). The model and runtime binaries are fetched at build time.
+- `package.blood` — Blood 包清单（依赖 `ui`、`ui.app`，macOS 原生框架与 SherpaONNX 静态库）
+- `src/` — Blood 核心逻辑与极简原生 UI（`core`, `presets`, `config`, `agents`, `services`, `bridge`, `types`, `ui_views`, `main`）
+- `native/` — 轻量 macOS 原生桥接（`voco_bridge.h`, `voco_asr.c`, `voco_mac.m`）
+- `assets/` — 默认金属 V 图标、可解锁漫画 V 图标、公众号与咖啡赞赏二维码
+- `Native/` — SherpaONNX 头文件、资源准备脚本与第三方声明

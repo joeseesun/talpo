@@ -1,0 +1,879 @@
+namespace voco.ui_views
+
+// Minimalist monochrome obsidian palette using Blood's sRGB-aware Color.from_rgb.
+fn c_bg() -> ui.Color { ui.Color.from_rgb(0x0E0E10u32, 1.0) }
+fn c_card() -> ui.Color { ui.Color.from_rgb(0x161619u32, 1.0) }
+fn c_surface() -> ui.Color { ui.Color.from_rgb(0x202024u32, 1.0) }
+fn c_surface_hover() -> ui.Color { ui.Color.from_rgb(0x2A2A2Fu32, 1.0) }
+fn c_border() -> ui.Color { ui.Color.from_rgb(0x2D2D33u32, 1.0) }
+fn c_border_hi() -> ui.Color { ui.Color.from_rgb(0x52525Bu32, 1.0) }
+fn c_text() -> ui.Color { ui.Color.from_rgb(0xF4F4F5u32, 1.0) }
+fn c_muted() -> ui.Color { ui.Color.from_rgb(0xA1A1AAu32, 1.0) }
+fn c_subtle() -> ui.Color { ui.Color.from_rgb(0x71717Au32, 1.0) }
+fn c_primary_bg() -> ui.Color { ui.Color.from_rgb(0xF4F4F5u32, 1.0) }
+fn c_primary_hover() -> ui.Color { ui.Color.from_rgb(0xE4E4E7u32, 1.0) }
+fn c_primary_fg() -> ui.Color { ui.Color.from_rgb(0x111113u32, 1.0) }
+fn c_ok() -> ui.Color { ui.Color.from_rgb(0x34D399u32, 1.0) }
+fn c_warn() -> ui.Color { ui.Color.from_rgb(0xFBBF24u32, 1.0) }
+
+fn font_title(mut v: ui.View<voco.Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(c_text()) })
+}
+
+fn font_section(mut v: ui.View<voco.Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(c_text()) })
+}
+
+fn font_body(mut v: ui.View<voco.Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c_text()) })
+}
+
+fn font_muted(mut v: ui.View<voco.Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(c_muted()) })
+}
+
+fn font_subtle(mut v: ui.View<voco.Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_subtle()) })
+}
+
+fn font_ok(mut v: ui.View<voco.Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(c_ok()) })
+}
+
+fn font_warn(mut v: ui.View<voco.Msg>) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(c_warn()) })
+}
+
+fn card_style(mut v: ui.View<voco.Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c_card())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 12.0
+        pad: ui.Insets.all(12.0)
+    })
+}
+
+fn field_style(mut v: ui.View<voco.Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c_surface())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(c_text())
+    })
+}
+
+fn pill_btn(mut v: ui.View<voco.Msg>, key: str, label: str, active: bool, move msg: voco.Msg) {
+    let st = if active {
+        v.style(ui.Style {
+            bg: .Some(c_primary_bg())
+            hover_bg: .Some(c_primary_hover())
+            color: .Some(c_primary_fg())
+            border_w: 1.0
+            border: .Some(c_primary_bg())
+            radius: 7.0
+            pad: ui.Insets.xy(10.0, 5.0)
+            font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(c_surface())
+            hover_bg: .Some(c_surface_hover())
+            color: .Some(c_muted())
+            border_w: 1.0
+            border: .Some(c_border())
+            radius: 7.0
+            pad: ui.Insets.xy(10.0, 5.0)
+            font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+        })
+    }
+    v.button_styled(key, label, st, move msg)
+}
+
+fn ghost_btn(mut v: ui.View<voco.Msg>, key: str, label: str, move msg: voco.Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
+        hover_bg: .Some(c_surface())
+        color: .Some(c_muted())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 7.0
+        pad: ui.Insets.xy(9.0, 5.0)
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn primary_btn(mut v: ui.View<voco.Msg>, key: str, label: str, move msg: voco.Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(c_primary_bg())
+        hover_bg: .Some(c_primary_hover())
+        color: .Some(c_primary_fg())
+        border_w: 1.0
+        border: .Some(c_primary_bg())
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 6.0)
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn tab_btn(mut v: ui.View<voco.Msg>, key: str, label: str, active: bool, move msg: voco.Msg) {
+    let st = if active {
+        v.style(ui.Style {
+            bg: .Some(c_surface_hover())
+            color: .Some(c_text())
+            radius: 7.0
+            pad: ui.Insets.xy(6.0, 5.0)
+            font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
+            hover_bg: .Some(c_card())
+            color: .Some(c_muted())
+            radius: 7.0
+            pad: ui.Insets.xy(6.0, 5.0)
+            font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center)
+        })
+    }
+    v.button_box(key, label, .Fill, .Fixed(28.0), st, move msg)
+}
+
+fn trigger_hint(cfg: voco.config.AppConfig) -> str {
+    let parts: Vec<str> = []
+    match cfg.hotkey_trigger {
+        "right_option" => parts.push("按住右 ⌥")
+        "right_command" => parts.push("按住右 ⌘")
+        "fn" => parts.push("按住 Fn")
+        _ => ()
+    }
+    match cfg.quick_button {
+        "side" => parts.push("侧键")
+        "middle" => parts.push("中键")
+        _ => ()
+    }
+    if cfg.hold_preset_ms > 0 {
+        let sec = if cfg.hold_preset_ms == 500 { "0.5s" }
+            else if cfg.hold_preset_ms == 800 { "0.8s" }
+            else { "1.5s" }
+        parts.push("左键长按 ${sec}")
+    }
+    if parts.is_empty() {
+        "请在「基础」开启至少一种触发方式"
+    } else {
+        let joined = std.text.join(parts, " 或 ")
+        let end = if cfg.paste_mode == "auto" { "松开自动粘贴" } else { "松开后点击输入框粘贴" }
+        "${joined}说话，${end}。"
+    }
+}
+
+fn active_asr_label(s: voco.AppState) -> str {
+    if s.cfg.asr_mode == "cloud" {
+        if voco.presets.find_asr_preset(s.cfg.asr_provider) is .Some(p) { p.name.clone() }
+        else { s.cfg.asr_provider.clone() }
+    } else if s.sv_ready {
+        "本机 SenseVoice"
+    } else {
+        "Apple 听写"
+    }
+}
+
+fn active_llm_label(s: voco.AppState) -> str {
+    let id = s.cfg.default_provider
+    if id.starts_with("cli-") {
+        if voco.presets.find_agent_preset(id) is .Some(a) { return a.name.clone() }
+    }
+    if voco.presets.find_llm_preset(id) is .Some(p) { p.name.clone() }
+    else { id.clone() }
+}
+
+fn active_tts_label(s: voco.AppState) -> str {
+    if voco.presets.find_tts_preset(s.cfg.tts_engine) is .Some(p) { p.name.clone() }
+    else { s.cfg.tts_engine.clone() }
+}
+
+fn draw_header(s: voco.AppState, mut v: ui.View<voco.Msg>) {
+    let title_st = font_title(mut v)
+    let ok_st = font_ok(mut v)
+    let warn_st = font_warn(mut v)
+    let sub_st = font_subtle(mut v)
+    let seg_st = v.style(ui.Style {
+        bg: .Some(c_card())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 9.0
+        pad: ui.Insets.all(3.0)
+    })
+    let badge_st = v.style(ui.Style {
+        bg: .Some(c_surface())
+        radius: 999.0
+        pad: ui.Insets.xy(8.0, 3.0)
+    })
+    v.col("header", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+        v.row("brand", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            let icon = voco.active_icon_img(s)
+            if !ui.ImageId.is_none(icon) {
+                let icon_st = v.style(ui.Style { radius: 7.0, clip_children: true })
+                v.image_styled("hdr_icon", ui.Size { w: 28.0, h: 28.0 }, icon, icon_st)
+            }
+            v.text("hdr_title", "Voco", title_st)
+            v.spacer("hdr_sp", .Fill, .Fixed(1.0))
+            v.row("hdr_badge", ui.Box { w: .Hug, h: .Hug, style: badge_st, align: .Center }) { mut v =>
+                if !s.cfg.enabled {
+                    v.text("hdr_stat", "已暂停", sub_st)
+                } else if s.has_mic && s.has_ax {
+                    v.text("hdr_stat", "就绪", ok_st)
+                } else {
+                    v.text("hdr_stat", "需权限", warn_st)
+                }
+            }
+            ghost_btn(mut v, "hdr_toggle", if s.cfg.enabled { "暂停" } else { "启用" }, .ToggleEnabled)
+        }
+        v.row("tabs", ui.Box { w: .Fill, gap: 3.0, style: seg_st }) { mut v =>
+            tab_btn(mut v, "tab_dictate", "听写", s.tab is .Dictate, .SelectTab(.Dictate))
+            tab_btn(mut v, "tab_basic", "基础", s.tab is .Basic, .SelectTab(.Basic))
+            tab_btn(mut v, "tab_models", "模型", s.tab is .Models, .SelectTab(.Models))
+            tab_btn(mut v, "tab_voice", "语音", s.tab is .Voice, .SelectTab(.Voice))
+            tab_btn(mut v, "tab_about", "关于", s.tab is .About, .SelectTab(.About))
+        }
+    }
+}
+
+fn draw_dictate_tab(s: voco.AppState, mut v: ui.View<voco.Msg>) {
+    let body_st = font_body(mut v)
+    let muted_st = font_muted(mut v)
+    let sub_st = font_subtle(mut v)
+    let sec_st = font_section(mut v)
+    let card_st = card_style(mut v)
+
+    v.col("dictate", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+        v.row("hint_card", ui.Box { w: .Fill, style: card_st }) { mut v =>
+            v.col("hint_col", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                v.text("hint_line", trigger_hint(s.cfg), body_st)
+                v.text("stack_line", "识别：${active_asr_label(s)}  ·  模型：${active_llm_label(s)}  ·  朗读：${active_tts_label(s)}", sub_st)
+            }
+        }
+
+        if !s.has_mic || !s.has_ax {
+            v.row("perm_card", ui.Box { w: .Fill, gap: 8.0, style: card_st, align: .Center }) { mut v =>
+                v.text("perm_txt", "开启权限后即可全局听写与粘贴", muted_st)
+                v.spacer("perm_sp", .Fill, .Fixed(1.0))
+                if !s.has_mic {
+                    primary_btn(mut v, "req_mic", "麦克风", .RequestMic)
+                }
+                if !s.has_ax {
+                    primary_btn(mut v, "req_ax", "辅助功能", .RequestAx)
+                }
+            }
+        }
+
+        v.col("recent_card", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+            v.row("recent_hdr", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                v.text("recent_lbl", "最近听写", sec_st)
+                v.spacer("recent_sp", .Fill, .Fixed(1.0))
+                if !s.last_text.is_empty() {
+                    ghost_btn(mut v, "btn_copy_last", if s.copied { "✓ 已复制" } else { "复制" }, .CopyLast)
+                    v.spacer("btn_gap", .Fixed(6.0), .Fixed(1.0))
+                    ghost_btn(mut v, "btn_speak_last", if s.speaking && s.speaking_voice == "__last__" { "停止" } else { "朗读" }, .ToggleSpeakLast)
+                }
+            }
+            if s.last_text.is_empty() {
+                v.text("recent_empty", "按住快捷键或鼠标试试听写，结果会显示在这里。", muted_st)
+            } else {
+                v.text("recent_val", s.last_text, body_st)
+            }
+        }
+
+        if !s.history.entries.is_empty() {
+            v.col("hist_card", ui.Box { w: .Fill, gap: 8.0, style: card_st }) { mut v =>
+                v.row("hist_hdr", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                    v.text("hist_lbl", "历史记录", sec_st)
+                    v.spacer("hist_sp", .Fill, .Fixed(1.0))
+                    ghost_btn(mut v, "btn_clear_hist", "清空", .ClearHistory)
+                }
+                let shown = if s.history.entries.len() > 5 { 5u64 } else { s.history.entries.len() }
+                for i in 0..shown {
+                    let row_st = v.style(ui.Style {
+                        bg: .Some(c_surface())
+                        hover_bg: .Some(c_surface_hover())
+                        radius: 8.0
+                        pad: ui.Insets.xy(10.0, 7.0)
+                    })
+                    let title = voco.core.history_title(s.history.entries[i])
+                    v.row_ix(i, ui.Box { w: .Fill, style: row_st, align: .Center }) { mut v =>
+                        v.text("h_txt", title, body_st)
+                        v.spacer("h_sp", .Fill, .Fixed(1.0))
+                        v.text("h_hint", "复制", sub_st)
+                        v.on_click(.CopyHistoryAt(i))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_basic_tab(s: voco.AppState, mut v: ui.View<voco.Msg>) {
+    let sec_st = font_section(mut v)
+    let muted_st = font_muted(mut v)
+    let sub_st = font_subtle(mut v)
+    let ok_st = font_ok(mut v)
+    let card_st = card_style(mut v)
+    let fld_st = field_style(mut v)
+
+    v.col("basic", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+        // Language
+        v.col("lang_card", ui.Box { w: .Fill, gap: 8.0, style: card_st }) { mut v =>
+            v.text("lang_hdr", "听写语言", sec_st)
+            let langs = voco.presets.all_langs()
+            v.row("lang_r1", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                for i in 0..5u64 {
+                    let l = langs[i]
+                    pill_btn(mut v, "lang_${i}", l.label(), s.cfg.dictation_lang == l.code(), .SetLang(i))
+                }
+            }
+            v.row("lang_r2", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                for i in 5..9u64 {
+                    let l = langs[i]
+                    pill_btn(mut v, "lang_${i}", l.label(), s.cfg.dictation_lang == l.code(), .SetLang(i))
+                }
+            }
+        }
+
+        // Triggers & Paste
+        v.col("trig_card", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+            v.text("trig_hdr", "触发与粘贴", sec_st)
+            v.row("pm_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.text("pm_lbl", "粘贴方式", muted_st)
+                v.spacer("pm_sp", .Fill, .Fixed(1.0))
+                pill_btn(mut v, "pm_auto", "自动粘贴", s.cfg.paste_mode == "auto", .SetPasteAuto(true))
+                pill_btn(mut v, "pm_click", "点击粘贴", s.cfg.paste_mode != "auto", .SetPasteAuto(false))
+            }
+            v.row("hk_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.text("hk_lbl", "键盘热键", muted_st)
+                v.spacer("hk_sp", .Fill, .Fixed(1.0))
+                pill_btn(mut v, "hk_0", "右 ⌥", s.cfg.hotkey_trigger == "right_option", .SetHotkey(0))
+                pill_btn(mut v, "hk_1", "右 ⌘", s.cfg.hotkey_trigger == "right_command", .SetHotkey(1))
+                pill_btn(mut v, "hk_2", "Fn", s.cfg.hotkey_trigger == "fn", .SetHotkey(2))
+                pill_btn(mut v, "hk_3", "关闭", s.cfg.hotkey_trigger == "off", .SetHotkey(3))
+            }
+            v.row("hl_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.text("hl_lbl", "左键长按", muted_st)
+                v.spacer("hl_sp", .Fill, .Fixed(1.0))
+                pill_btn(mut v, "hl_500", "0.5s", s.cfg.hold_preset_ms == 500, .SetHoldMs(500))
+                pill_btn(mut v, "hl_800", "0.8s", s.cfg.hold_preset_ms == 800, .SetHoldMs(800))
+                pill_btn(mut v, "hl_1500", "1.5s", s.cfg.hold_preset_ms == 1500, .SetHoldMs(1500))
+                pill_btn(mut v, "hl_0", "关闭", s.cfg.hold_preset_ms == 0, .SetHoldMs(0))
+            }
+            v.row("qb_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.text("qb_lbl", "鼠标快捷", muted_st)
+                v.spacer("qb_sp", .Fill, .Fixed(1.0))
+                pill_btn(mut v, "qb_0", "侧键", s.cfg.quick_button == "side", .SetQuickBtn(0))
+                pill_btn(mut v, "qb_1", "中键", s.cfg.quick_button == "middle", .SetQuickBtn(1))
+                pill_btn(mut v, "qb_2", "关闭", s.cfg.quick_button == "off", .SetQuickBtn(2))
+            }
+            v.row("fl_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.text("fl_lbl", "轻扫手势（↑润色 →翻译 ←保持 ↓取消）", muted_st)
+                v.spacer("fl_sp", .Fill, .Fixed(1.0))
+                pill_btn(mut v, "fl_tog", if s.cfg.flick_enabled { "已开启" } else { "已关闭" }, s.cfg.flick_enabled, .ToggleFlick)
+            }
+        }
+
+        // General
+        v.col("gen_card", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+            v.text("gen_hdr", "常规", sec_st)
+            v.row("lg_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.text("lg_lbl", "开机自启", muted_st)
+                v.spacer("lg_sp", .Fill, .Fixed(1.0))
+                pill_btn(mut v, "lg_tog", if s.cfg.launch_at_login { "已开启" } else { "已关闭" }, s.cfg.launch_at_login, .ToggleLaunchLogin)
+            }
+            v.row("hp_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.text("hp_lbl", "触感反馈", muted_st)
+                v.spacer("hp_sp", .Fill, .Fixed(1.0))
+                pill_btn(mut v, "hp_tog", if s.cfg.haptics_enabled { "已开启" } else { "已关闭" }, s.cfg.haptics_enabled, .ToggleHaptics)
+            }
+            v.col("px_col", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                v.text("px_lbl", "网络代理（留空跟随系统）", muted_st)
+                v.row("px_row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    v.field("proxy_fld", "例如 http://127.0.0.1:7890", s.edit_proxy, ui.FieldSpec { style: fld_st, h: .Fixed(32.0) }) { move val =>
+                        .EditField { field: .Proxy, value: move val }
+                    }
+                    primary_btn(mut v, "save_proxy", "保存", .SaveProxy)
+                }
+                if !s.basic_status.is_empty() {
+                    v.text("basic_stat", s.basic_status, ok_st)
+                }
+            }
+        }
+
+        // Unlockable Logos
+        v.col("icon_card", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+            v.text("icon_hdr", "应用图标", sec_st)
+            v.row("icon_row", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                let def_active = s.cfg.active_icon != "comic" || !s.cfg.comic_unlocked
+                let def_st = v.style(ui.Style {
+                    bg: .Some(if def_active { c_surface_hover() } else { c_surface() })
+                    border_w: 1.0
+                    border: .Some(if def_active { c_border_hi() } else { c_border() })
+                    radius: 10.0
+                    pad: ui.Insets.all(10.0)
+                })
+                v.row("icon_def", ui.Box { w: .Fill, gap: 10.0, style: def_st, align: .Center }) { mut v =>
+                    if !ui.ImageId.is_none(s.imgs.icon_default) {
+                        let im_st = v.style(ui.Style { radius: 8.0, clip_children: true })
+                        v.image_styled("im_def", ui.Size { w: 42.0, h: 42.0 }, s.imgs.icon_default, im_st)
+                    }
+                    v.col("id_txt", ui.Box { gap: 2.0 }) { mut v =>
+                        v.text("id_name", "经典金属", sec_st)
+                        v.text("id_sub", if def_active { "当前使用" } else { "点击切换" }, if def_active { ok_st } else { sub_st })
+                    }
+                    v.on_click(.SelectIconDefault)
+                }
+
+                let com_active = s.cfg.active_icon == "comic" && s.cfg.comic_unlocked
+                let com_st = v.style(ui.Style {
+                    bg: .Some(if com_active { c_surface_hover() } else { c_surface() })
+                    border_w: 1.0
+                    border: .Some(if com_active { c_border_hi() } else { c_border() })
+                    radius: 10.0
+                    pad: ui.Insets.all(10.0)
+                })
+                v.row("icon_com", ui.Box { w: .Fill, gap: 10.0, style: com_st, align: .Center }) { mut v =>
+                    if !ui.ImageId.is_none(s.imgs.icon_comic) {
+                        let op = if s.cfg.comic_unlocked { 1.0f32 } else { 0.45f32 }
+                        let im_st = v.style(ui.Style { radius: 8.0, opacity: op, clip_children: true })
+                        v.image_styled("im_com", ui.Size { w: 42.0, h: 42.0 }, s.imgs.icon_comic, im_st)
+                    }
+                    v.col("ic_txt", ui.Box { gap: 2.0 }) { mut v =>
+                        v.text("ic_name", "漫画 V", sec_st)
+                        let desc = if !s.cfg.comic_unlocked {
+                            "听写 ${s.cfg.dictation_count}/3 次解锁"
+                        } else if com_active {
+                            "当前使用"
+                        } else {
+                            "点击切换"
+                        }
+                        v.text("ic_sub", desc, if com_active { ok_st } else { sub_st })
+                    }
+                    v.on_click(.SelectIconComic)
+                }
+            }
+        }
+    }
+}
+
+fn draw_models_tab(s: voco.AppState, mut v: ui.View<voco.Msg>) {
+    let sec_st = font_section(mut v)
+    let body_st = font_body(mut v)
+    let muted_st = font_muted(mut v)
+    let sub_st = font_subtle(mut v)
+    let ok_st = font_ok(mut v)
+    let card_st = card_style(mut v)
+    let fld_st = field_style(mut v)
+
+    v.col("models", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+        // Compact Overview
+        v.row("def_bar", ui.Box { w: .Fill, gap: 8.0, style: card_st, align: .Center }) { mut v =>
+            v.col("def_info", ui.Box { gap: 2.0 }) { mut v =>
+                v.text("def_lbl", "当前默认：${active_llm_label(s)}", sec_st)
+                v.text("def_sub", "已发现 ${s.agents.len()} 个本机 Agent", sub_st)
+            }
+            v.spacer("def_sp", .Fill, .Fixed(1.0))
+            ghost_btn(mut v, "quick_ds", "一键切 DeepSeek", .QuickDeepSeek)
+        }
+
+        // Local CLI Agents
+        v.col("ag_card", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+            v.row("ag_hdr", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                v.text("ag_lbl", "本机 CLI Agent", sec_st)
+                v.spacer("ag_sp", .Fill, .Fixed(1.0))
+                ghost_btn(mut v, "ag_scan", "重新扫描", .ScanAgents)
+            }
+            v.row("ag_conc", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                v.text("conc_lbl", "并发上限", muted_st)
+                v.spacer("conc_sp", .Fill, .Fixed(1.0))
+                for n in 1..=6u64 {
+                    pill_btn(mut v, "conc_${n}", "${n}", s.cfg.cli_max_concurrency == n, .SetConcurrency(n))
+                }
+            }
+            if s.agents.is_empty() {
+                v.text("ag_empty", "未自动检测到 CLI 工具，可展开下方目录查看安装命令。", sub_st)
+            } else {
+                for i in 0..s.agents.len() {
+                    let ag = s.agents[i]
+                    let is_def = s.cfg.default_provider == ag.id
+                    let row_st = v.style(ui.Style {
+                        bg: .Some(c_surface())
+                        radius: 8.0
+                        pad: ui.Insets.xy(10.0, 8.0)
+                    })
+                    v.col_ix(i, ui.Box { w: .Fill, gap: 4.0, style: row_st }) { mut v =>
+                        v.row("ag_r", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                            v.col("ag_info", ui.Box { gap: 1.0 }) { mut v =>
+                                v.text("ag_n", ag.name, body_st)
+                                v.text("ag_v", if ag.version.is_empty() { ag.exe } else { ag.version }, sub_st)
+                            }
+                            v.spacer("ag_rsp", .Fill, .Fixed(1.0))
+                            ghost_btn(mut v, "ag_p_${i}", "路径…", .PickAgentPath(i))
+                            ghost_btn(mut v, "ag_t_${i}", "测试", .TestAgent(i))
+                            pill_btn(mut v, "ag_d_${i}", if is_def { "当前默认" } else { "设为默认" }, is_def, .SetAgentDefault(i))
+                        }
+                        if s.agent_status_idx == i && !s.agent_status.is_empty() {
+                            v.text("ag_st", s.agent_status, ok_st)
+                        }
+                    }
+                }
+            }
+            ghost_btn(mut v, "ag_cat_tog", if s.catalog_open { "收起全部 24 款支持 CLI" } else { "查看全部 24 款支持 CLI" }, .ToggleAgentCatalog)
+            if s.catalog_open {
+                let all_ag = voco.presets.agent_presets()
+                for i in 0..all_ag.len() {
+                    let item = all_ag[i]
+                    let copied = s.copied_install_idx == i
+                    v.row_ix(i, ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                        v.text("cat_n", item.name, muted_st)
+                        v.spacer("cat_sp", .Fill, .Fixed(1.0))
+                        ghost_btn(mut v, "cat_cp_${i}", if copied { "✓ 已复制" } else { "复制安装" }, .CopyAgentInstall(i))
+                    }
+                }
+            }
+        }
+
+        // Cloud & Local LLM Providers
+        v.col("llm_card", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+            v.text("llm_hdr", "云端与本地模型", sec_st)
+            let provs = voco.presets.llm_presets()
+            let per_row = 5u64
+            let rows = (provs.len() + per_row - 1) / per_row
+            for r in 0..rows {
+                v.row_ix(r, ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    let start = r * per_row
+                    let end = if start + per_row < provs.len() { start + per_row } else { provs.len() }
+                    for i in start..end {
+                        pill_btn(mut v, "lp_${i}", provs[i].name, s.selected_llm_idx == i, .SelectLlmProvider(i))
+                    }
+                }
+            }
+
+            let cur = provs[s.selected_llm_idx]
+            if cur.id == "custom" {
+                v.row("proto_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    v.text("proto_lbl", "协议", muted_st)
+                    pill_btn(mut v, "pr_oai", "OpenAI", s.edit_llm_protocol != "anthropic", .SetCustomProtocol(false))
+                    pill_btn(mut v, "pr_ant", "Anthropic", s.edit_llm_protocol == "anthropic", .SetCustomProtocol(true))
+                }
+            }
+
+            v.col("llm_form", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                v.text("u_lbl", "接口地址", sub_st)
+                v.field("llm_url", "https://api.deepseek.com/v1", s.edit_llm_base, ui.FieldSpec { style: fld_st, h: .Fixed(32.0) }) { move val =>
+                    .EditField { field: .LlmBaseUrl, value: move val }
+                }
+                v.text("m_lbl", "模型名称", sub_st)
+                v.field("llm_mdl", "模型 ID", s.edit_llm_model, ui.FieldSpec { style: fld_st, h: .Fixed(32.0) }) { move val =>
+                    .EditField { field: .LlmModel, value: move val }
+                }
+                if !cur.models.is_empty() {
+                    v.row("m_chips", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                        for j in 0..cur.models.len() {
+                            pill_btn(mut v, "mc_${j}", cur.models[j], s.edit_llm_model == cur.models[j], .PickLlmPresetModel(j))
+                        }
+                    }
+                }
+                if cur.needs_key {
+                    v.row("k_hdr", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                        v.text("k_lbl", if s.llm_has_key { "API Key（已存钥匙串，输入可覆盖）" } else { "API Key（仅存 macOS 钥匙串）" }, sub_st)
+                        v.spacer("k_sp", .Fill, .Fixed(1.0))
+                        if s.llm_has_key {
+                            ghost_btn(mut v, "llm_clr", "清除", .ClearLlmKey)
+                        }
+                    }
+                    v.field("llm_key", "sk-...", s.edit_llm_key, ui.FieldSpec { style: fld_st, h: .Fixed(32.0) }) { move val =>
+                        .EditField { field: .LlmKey, value: move val }
+                    }
+                }
+            }
+            if !s.llm_status.is_empty() {
+                v.text("llm_stat", s.llm_status, ok_st)
+            }
+            v.row("llm_acts", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                ghost_btn(mut v, "llm_test", "测试连通", .TestLlm)
+                v.spacer("llm_asp", .Fill, .Fixed(1.0))
+                ghost_btn(mut v, "llm_save", "保存", .SaveLlm(false))
+                primary_btn(mut v, "llm_def", "设为默认", .SaveLlm(true))
+            }
+        }
+    }
+}
+
+fn draw_voice_tab(s: voco.AppState, mut v: ui.View<voco.Msg>) {
+    let sec_st = font_section(mut v)
+    let body_st = font_body(mut v)
+    let muted_st = font_muted(mut v)
+    let sub_st = font_subtle(mut v)
+    let ok_st = font_ok(mut v)
+    let card_st = card_style(mut v)
+    let fld_st = field_style(mut v)
+
+    v.col("voice", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+        v.row("v_sub", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            pill_btn(mut v, "vt_asr", "语音识别 (ASR)", s.voice_tab is .Asr, .SelectVoiceSub(.Asr))
+            pill_btn(mut v, "vt_tts", "语音合成 (TTS)", s.voice_tab is .Tts, .SelectVoiceSub(.Tts))
+        }
+
+        if s.voice_tab is .Asr {
+            v.col("asr_mode_card", ui.Box { w: .Fill, gap: 8.0, style: card_st }) { mut v =>
+                v.text("am_hdr", "识别方式", sec_st)
+                v.row("am_row", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    pill_btn(mut v, "am_loc", "本机离线", s.cfg.asr_mode != "cloud", .SetAsrModeCloud(false))
+                    pill_btn(mut v, "am_cld", "云端加速", s.cfg.asr_mode == "cloud", .SetAsrModeCloud(true))
+                }
+            }
+
+            if s.cfg.asr_mode != "cloud" {
+                v.col("asr_loc_card", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+                    v.row("sv_hdr", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                        v.text("sv_lbl", "SenseVoiceSmall 离线模型", sec_st)
+                        v.spacer("sv_sp", .Fill, .Fixed(1.0))
+                        v.text("sv_stat", if s.sv_ready { "已就绪" } else { "Apple 实时" }, if s.sv_ready { ok_st } else { muted_st })
+                    }
+                    v.text("term_lbl", "个人热词（逗号分隔）", sub_st)
+                    v.field("asr_terms", "Voco, DeepSeek, Figma", s.edit_asr_terms, ui.FieldSpec { style: fld_st, h: .Fixed(32.0) }) { move val =>
+                        .EditField { field: .AsrTerms, value: move val }
+                    }
+                    v.row("pr_row", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        v.text("pr_lbl", "识别后 AI 语境精校", muted_st)
+                        v.spacer("pr_sp", .Fill, .Fixed(1.0))
+                        pill_btn(mut v, "pr_tog", if s.cfg.asr_proofread { "已开启" } else { "已关闭" }, s.cfg.asr_proofread, .ToggleAsrProofread)
+                    }
+                    if !s.asr_status.is_empty() {
+                        v.text("asr_st", s.asr_status, ok_st)
+                    }
+                    v.row("asr_l_act", ui.Box { w: .Fill }) { mut v =>
+                        v.spacer("asrl_sp", .Fill, .Fixed(1.0))
+                        primary_btn(mut v, "asr_save_loc", "保存", .SaveAsr)
+                    }
+                }
+            } else {
+                v.col("asr_cld_card", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+                    v.text("ac_hdr", "云端语音识别", sec_st)
+                    let presets = voco.presets.asr_presets()
+                    v.row("ac_r1", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                        for i in 1..6u64 {
+                            pill_btn(mut v, "ap_${i}", presets[i].name, s.selected_asr_idx == i, .SelectAsrProvider(i))
+                        }
+                    }
+                    v.row("ac_r2", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                        for i in 6..presets.len() {
+                            pill_btn(mut v, "ap_${i}", presets[i].name, s.selected_asr_idx == i, .SelectAsrProvider(i))
+                        }
+                    }
+                    let cur = presets[s.selected_asr_idx]
+                    if cur.id == "qwen-live" {
+                        v.text("ws_lbl", "北京 Workspace ID 或域名", sub_st)
+                        v.field("asr_ws", "ws-...", s.edit_asr_ws, ui.FieldSpec { style: fld_st, h: .Fixed(32.0) }) { move val =>
+                            .EditField { field: .AsrWorkspace, value: move val }
+                        }
+                    }
+                    v.text("amdl_lbl", "模型", sub_st)
+                    v.field("asr_mdl", cur.model, s.edit_asr_model, ui.FieldSpec { style: fld_st, h: .Fixed(32.0) }) { move val =>
+                        .EditField { field: .AsrModel, value: move val }
+                    }
+                    if cur.needs_key {
+                        v.row("ak_hdr", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                            v.text("ak_lbl", if s.asr_has_key { "API Key（已存钥匙串）" } else { "API Key（仅存钥匙串）" }, sub_st)
+                            v.spacer("ak_sp", .Fill, .Fixed(1.0))
+                            if s.asr_has_key {
+                                ghost_btn(mut v, "asr_clr", "清除", .ClearAsrKey)
+                            }
+                        }
+                        v.field("asr_key", "输入识别服务 API Key", s.edit_asr_key, ui.FieldSpec { style: fld_st, h: .Fixed(32.0) }) { move val =>
+                            .EditField { field: .AsrKey, value: move val }
+                        }
+                    }
+                    if !s.asr_status.is_empty() {
+                        v.text("asr_cst", s.asr_status, ok_st)
+                    }
+                    v.row("asr_c_act", ui.Box { w: .Fill }) { mut v =>
+                        v.spacer("asrc_sp", .Fill, .Fixed(1.0))
+                        primary_btn(mut v, "asr_save_cld", "保存并启用", .SaveAsr)
+                    }
+                }
+            }
+        } else {
+            // TTS View
+            v.col("tts_card", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+                v.text("tt_hdr", "朗读引擎", sec_st)
+                let engines = voco.presets.tts_presets()
+                v.row("tt_r1", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    for i in 0..6u64 {
+                        pill_btn(mut v, "te_${i}", engines[i].name, s.selected_tts_idx == i, .SelectTtsEngine(i))
+                    }
+                }
+                v.row("tt_r2", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                    for i in 6..engines.len() {
+                        pill_btn(mut v, "te_${i}", engines[i].name, s.selected_tts_idx == i, .SelectTtsEngine(i))
+                    }
+                }
+
+                let cur = engines[s.selected_tts_idx]
+                v.text("tv_hdr", "音色（点击试听并选用）", sub_st)
+                let vlist = cur.voices
+                let vper = 3u64
+                let vrows = (vlist.len() + vper - 1) / vper
+                for r in 0..vrows {
+                    v.row_ix(r, ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                        let start = r * vper
+                        let end = if start + vper < vlist.len() { start + vper } else { vlist.len() }
+                        for j in start..end {
+                            let vo = vlist[j]
+                            let is_sel = s.edit_tts_voice == vo.id
+                            let is_play = s.speaking && s.speaking_voice == vo.id
+                            let lbl = if is_play { "■ ${vo.label}" } else { vo.label }
+                            pill_btn(mut v, "tv_${j}", lbl, is_sel || is_play, .PickTtsVoice(j))
+                        }
+                    }
+                }
+
+                v.row("tr_row", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                    v.text("tr_lbl", "语速", muted_st)
+                    v.spacer("tr_sp", .Fill, .Fixed(1.0))
+                    pill_btn(mut v, "sp_0", "0.75×", s.cfg.tts_rate < 0.9, .SetTtsRate(0))
+                    pill_btn(mut v, "sp_1", "1.0×", s.cfg.tts_rate >= 0.9 && s.cfg.tts_rate < 1.15, .SetTtsRate(1))
+                    pill_btn(mut v, "sp_2", "1.25×", s.cfg.tts_rate >= 1.15 && s.cfg.tts_rate < 1.4, .SetTtsRate(2))
+                    pill_btn(mut v, "sp_3", "1.5×", s.cfg.tts_rate >= 1.4 && s.cfg.tts_rate < 1.8, .SetTtsRate(3))
+                    pill_btn(mut v, "sp_4", "2.0×", s.cfg.tts_rate >= 1.8, .SetTtsRate(4))
+                }
+
+                if cur.id == "custom" {
+                    v.text("tb_lbl", "接口地址", sub_st)
+                    v.field("tts_base", "http://127.0.0.1:8880/v1", s.edit_tts_base, ui.FieldSpec { style: fld_st, h: .Fixed(32.0) }) { move val =>
+                        .EditField { field: .TtsBaseUrl, value: move val }
+                    }
+                }
+                v.text("tvi_lbl", "自定义音色 ID（可选）", sub_st)
+                v.field("tts_vid", "留空使用上方所选音色", s.edit_tts_voice, ui.FieldSpec { style: fld_st, h: .Fixed(32.0) }) { move val =>
+                    .EditField { field: .TtsVoice, value: move val }
+                }
+                if cur.needs_key {
+                    v.row("tk_hdr", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                        v.text("tk_lbl", if s.tts_has_key { "朗读密钥（已存钥匙串）" } else { "朗读密钥（仅存钥匙串）" }, sub_st)
+                        v.spacer("tk_sp", .Fill, .Fixed(1.0))
+                        if s.tts_has_key {
+                            ghost_btn(mut v, "tts_clr", "清除", .ClearTtsKey)
+                        }
+                    }
+                    v.field("tts_key", "输入 API Key", s.edit_tts_key, ui.FieldSpec { style: fld_st, h: .Fixed(32.0) }) { move val =>
+                        .EditField { field: .TtsKey, value: move val }
+                    }
+                }
+                if !s.tts_status.is_empty() {
+                    v.text("tts_stat", s.tts_status, ok_st)
+                }
+                v.row("tts_act", ui.Box { w: .Fill }) { mut v =>
+                    v.spacer("ttsa_sp", .Fill, .Fixed(1.0))
+                    primary_btn(mut v, "tts_save", "保存朗读设置", .SaveTts)
+                }
+                let _ = body_st
+            }
+        }
+    }
+}
+
+fn draw_about_tab(s: voco.AppState, mut v: ui.View<voco.Msg>) {
+    let title_st = font_title(mut v)
+    let sec_st = font_section(mut v)
+    let muted_st = font_muted(mut v)
+    let sub_st = font_subtle(mut v)
+    let ok_st = font_ok(mut v)
+    let card_st = card_style(mut v)
+    let qr_frame = v.style(ui.Style {
+        bg: .Some(ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })
+        radius: 10.0
+        pad: ui.Insets.all(6.0)
+    })
+
+    v.col("about", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+        // Hero
+        v.row("ab_hero", ui.Box { w: .Fill, gap: 14.0, style: card_st, align: .Center }) { mut v =>
+            let icon = voco.active_icon_img(s)
+            if !ui.ImageId.is_none(icon) {
+                let im_st = v.style(ui.Style { radius: 13.0, clip_children: true })
+                v.row("ab_logo_hit", ui.Box { w: .Fixed(56.0), h: .Fixed(56.0) }) { mut v =>
+                    v.image_styled("ab_icon", ui.Size { w: 56.0, h: 56.0 }, icon, im_st)
+                    v.on_click(.TapAboutLogo)
+                }
+            }
+            v.col("ab_meta", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                v.row("ab_trow", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.text("ab_name", "Voco", title_st)
+                    v.text("ab_ver", "v1.0.0 · Blood", sub_st)
+                }
+                v.text("ab_desc", "极简语音听写、AI 改写与朗读工具。", muted_st)
+            }
+        }
+
+        // Dual QR Cards migrated from Sip
+        v.row("qr_row", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+            v.col("qr_wx", ui.Box { w: .Fill, gap: 10.0, style: card_st, align: .Center }) { mut v =>
+                v.row("wx_box", ui.Box { w: .Fixed(108.0), h: .Fixed(108.0), style: qr_frame, align: .Center, justify: .Center }) { mut v =>
+                    if !ui.ImageId.is_none(s.imgs.qr_wechat) {
+                        v.image("wx_img", ui.Size { w: 96.0, h: 96.0 }, s.imgs.qr_wechat)
+                    }
+                }
+                v.text("wx_title", "关注公众号", sec_st)
+                v.text("wx_desc", "搜索「向阳乔木推荐看」获取更新。", sub_st)
+            }
+
+            v.col("qr_tip", ui.Box { w: .Fill, gap: 10.0, style: card_st, align: .Center }) { mut v =>
+                v.row("tip_box", ui.Box { w: .Fixed(108.0), h: .Fixed(108.0), style: qr_frame, align: .Center, justify: .Center }) { mut v =>
+                    if !ui.ImageId.is_none(s.imgs.qr_reward) {
+                        v.image("tip_img", ui.Size { w: 96.0, h: 96.0 }, s.imgs.qr_reward)
+                    }
+                }
+                v.text("tip_title", "请我喝杯咖啡", sec_st)
+                if s.cfg.comic_unlocked {
+                    v.text("tip_done", "✓ 已解锁漫画 V 图标", ok_st)
+                } else {
+                    ghost_btn(mut v, "tip_unlock", "已赞赏 · 解锁漫画 V", .UnlockComicFromTip)
+                }
+            }
+        }
+
+        // Author Links migrated from Sip
+        v.col("links_card", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
+            v.row("links_row", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                ghost_btn(mut v, "lnk_0", "qiaomu.ai", .OpenUrl(0))
+                ghost_btn(mut v, "lnk_1", "乔木博客", .OpenUrl(1))
+                ghost_btn(mut v, "lnk_2", "Next Token", .OpenUrl(2))
+                ghost_btn(mut v, "lnk_3", "X (@vista8)", .OpenUrl(3))
+                ghost_btn(mut v, "lnk_4", "GitHub", .OpenUrl(4))
+            }
+            v.text("copyright", "© 2026 向阳乔木 · Voco", sub_st)
+        }
+    }
+}
+
+pub fn draw(s: voco.AppState, mut v: ui.View<voco.Msg>) {
+    let root_st = v.style(ui.Style {
+        bg: .Some(c_bg())
+        pad: ui.Insets.xy(16.0, 14.0)
+    })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: root_st }) { mut v =>
+        draw_header(s, mut v)
+        v.scroll("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("body_inner", ui.Box { w: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 16.0 } }) { mut v =>
+                match s.tab {
+                    .Dictate => draw_dictate_tab(s, mut v)
+                    .Basic => draw_basic_tab(s, mut v)
+                    .Models => draw_models_tab(s, mut v)
+                    .Voice => draw_voice_tab(s, mut v)
+                    .About => draw_about_tab(s, mut v)
+                }
+            }
+        }
+    }
+}

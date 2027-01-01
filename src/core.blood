@@ -1,0 +1,566 @@
+namespace voco.core
+
+pub const HOLD_DEFAULT_SEC: f64 = 1.5
+pub const HOLD_RING_DELAY_SEC: f64 = 0.18
+pub const HOLD_JITTER_PT: f64 = 9.0
+
+pub const FLICK_ENTER_PT: f64 = 52.0
+pub const FLICK_EXIT_PT: f64 = 36.0
+
+pub const HOTKEY_HOLD_DELAY_SEC: f64 = 0.14
+pub const HOTKEY_DOUBLE_TAP_SEC: f64 = 0.36
+pub const HOTKEY_MAX_TAP_SEC: f64 = 0.28
+
+pub const PASTE_CLICK_TOLERANCE_PT: f64 = 6.0
+pub const HISTORY_MAX_ENTRIES: u64 = 10
+
+@derive(Copy, Eq, Show)
+pub enum DictationPhase {
+    Idle
+    Holding
+    Listening
+    Finishing
+    AiProcessing
+    Ready
+    Pasting
+}
+
+@derive(Copy, Eq, Show)
+pub enum FlickAction {
+    None
+    Polish
+    Translate
+    Hold
+    Cancel
+}
+
+pub fn FlickAction.badge(a: FlickAction) -> str {
+    match a {
+        .None => ""
+        .Polish => "↑ 润色"
+        .Translate => "→ 翻译"
+        .Hold => "← 保持粘贴"
+        .Cancel => "↓ 取消"
+    }
+}
+
+pub fn FlickAction.is_ai(a: FlickAction) -> bool {
+    a is .Polish || a is .Translate
+}
+
+@derive(Copy)
+pub struct Hold {
+    pub active: bool = false
+    pub origin_x: f64 = 0.0
+    pub origin_y: f64 = 0.0
+    pub duration: f64 = HOLD_DEFAULT_SEC
+    pub began: f64 = 0.0
+}
+
+pub fn Hold.down(mut h: Hold, x: f64, y: f64, t: f64, duration: f64) {
+    h.active = true
+    h.origin_x = x
+    h.origin_y = y
+    h.began = t
+    h.duration = if duration < 0.05 { 0.05 } else { duration }
+}
+
+pub fn Hold.moved(mut h: Hold, x: f64, y: f64) {
+    if !h.active { return }
+    let dx = x - h.origin_x
+    let dy = y - h.origin_y
+    if dx * dx + dy * dy > HOLD_JITTER_PT * HOLD_JITTER_PT {
+        h.active = false
+    }
+}
+
+pub fn Hold.remaining(h: Hold, t: f64) -> f64 {
+    let rem = h.began + h.duration - t
+    if rem < 0.0 { 0.0 } else { rem }
+}
+
+pub fn Hold.progress(h: Hold, t: f64) -> Option<f64> {
+    if !h.active { return .None }
+    let q = h.duration * 0.25
+    let delay = if HOLD_RING_DELAY_SEC < q { HOLD_RING_DELAY_SEC } else { q }
+    if t < h.began + delay { return .None }
+    let p = (t - h.began) / h.duration
+    if p > 1.0 { .Some(1.0) } else if p < 0.0 { .Some(0.0) } else { .Some(p) }
+}
+
+pub fn Hold.due(h: Hold, t: f64) -> bool {
+    h.active && h.remaining(t) == 0.0
+}
+
+pub fn Hold.reset(mut h: Hold) {
+    h.active = false
+}
+
+@derive(Copy)
+pub struct FlickDetector {
+    pub active: bool = false
+    pub origin_x: f64 = 0.0
+    pub origin_y: f64 = 0.0
+    pub action: FlickAction = .None
+}
+
+pub fn FlickDetector.begin(mut f: FlickDetector, x: f64, y: f64) {
+    f.active = true
+    f.origin_x = x
+    f.origin_y = y
+    f.action = .None
+}
+
+/// Quartz screen coordinates: +X is right, -Y is up, +Y is down.
+pub fn FlickDetector.update(mut f: FlickDetector, x: f64, y: f64) -> FlickAction {
+    if !f.active { return .None }
+    let dx = x - f.origin_x
+    let dy_up = f.origin_y - y
+    let dist_sq = dx * dx + dy_up * dy_up
+    if f.action is .None {
+        if dist_sq < FLICK_ENTER_PT * FLICK_ENTER_PT {
+            return .None
+        }
+    } else if dist_sq < FLICK_EXIT_PT * FLICK_EXIT_PT {
+        f.action = .None
+        return .None
+    }
+    let adx = if dx < 0.0 { -dx } else { dx }
+    let ady = if dy_up < 0.0 { -dy_up } else { dy_up }
+    f.action = if ady >= adx {
+        if dy_up >= 0.0 { .Polish } else { .Cancel }
+    } else {
+        if dx >= 0.0 { .Translate } else { .Hold }
+    }
+    f.action
+}
+
+pub fn FlickDetector.reset(mut f: FlickDetector) {
+    f.active = false
+    f.action = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum HotkeyDownResult {
+    Arm
+    DoubleTapLock
+}
+
+@derive(Copy)
+pub struct HotkeyGesture {
+    pub has_down: bool = false
+    pub down_at: f64 = 0.0
+    pub has_last_tap: bool = false
+    pub last_tap_up: f64 = 0.0
+    pub chorded: bool = false
+}
+
+pub fn HotkeyGesture.key_down(mut g: HotkeyGesture, t: f64) -> HotkeyDownResult {
+    if g.has_last_tap && (t - g.last_tap_up) <= HOTKEY_DOUBLE_TAP_SEC {
+        g.has_last_tap = false
+        g.has_down = false
+        g.chorded = false
+        return .DoubleTapLock
+    }
+    g.has_down = true
+    g.down_at = t
+    g.chorded = false
+    .Arm
+}
+
+pub fn HotkeyGesture.cancel_chord(mut g: HotkeyGesture) {
+    g.chorded = true
+    g.has_down = false
+    g.has_last_tap = false
+}
+
+pub fn HotkeyGesture.should_trigger_hold(g: HotkeyGesture, t: f64) -> bool {
+    !g.chorded && g.has_down && (t - g.down_at) >= HOTKEY_HOLD_DELAY_SEC
+}
+
+pub fn HotkeyGesture.key_up(mut g: HotkeyGesture, t: f64, was_capturing: bool) {
+    let had_down = g.has_down
+    let start = g.down_at
+    let was_chorded = g.chorded
+    g.has_down = false
+    g.chorded = false
+    if !was_capturing && !was_chorded && had_down && (t - start) <= HOTKEY_MAX_TAP_SEC {
+        g.has_last_tap = true
+        g.last_tap_up = t
+    } else {
+        g.has_last_tap = false
+    }
+}
+
+pub fn HotkeyGesture.reset(mut g: HotkeyGesture) {
+    g.has_down = false
+    g.has_last_tap = false
+    g.chorded = false
+}
+
+@derive(Copy)
+pub struct PasteClick {
+    pub active: bool = false
+    pub start_x: f64 = 0.0
+    pub start_y: f64 = 0.0
+}
+
+pub fn PasteClick.down(mut p: PasteClick, x: f64, y: f64) {
+    p.active = true
+    p.start_x = x
+    p.start_y = y
+}
+
+pub fn PasteClick.moved(mut p: PasteClick, x: f64, y: f64) {
+    if !p.active { return }
+    let dx = x - p.start_x
+    let dy = y - p.start_y
+    if dx * dx + dy * dy > PASTE_CLICK_TOLERANCE_PT * PASTE_CLICK_TOLERANCE_PT {
+        p.active = false
+    }
+}
+
+pub fn PasteClick.up(mut p: PasteClick, x: f64, y: f64) -> Option<(f64, f64)> {
+    p.moved(x, y)
+    let ok = p.active
+    let sx = p.start_x
+    let sy = p.start_y
+    p.active = false
+    if ok { .Some((sx, sy)) } else { .None }
+}
+
+pub struct TranscriptPart {
+    pub start: f64
+    pub end: f64
+    pub value: str
+    pub is_final: bool
+}
+
+pub struct Transcript {
+    priv parts: Vec<TranscriptPart> = []
+}
+
+fn parts_overlap(a_start: f64, a_end: f64, b_start: f64, b_end: f64) -> bool {
+    let diff = a_start - b_start
+    let ad = if diff < 0.0 { -diff } else { diff }
+    ad < 0.00005 || (a_start < b_end - 0.00005 && a_end > b_start + 0.00005)
+}
+
+pub fn Transcript.accept(mut tr: Transcript, start: f64, end: f64, value: str, is_final: bool) {
+    let e = if end > start + 0.0001 { end } else { start + 0.0001 }
+    if !is_final {
+        for i in 0..tr.parts.len() {
+            if tr.parts[i].is_final && parts_overlap(tr.parts[i].start, tr.parts[i].end, start, e) {
+                return
+            }
+        }
+    }
+    let kept: Vec<TranscriptPart> = []
+    for i in 0..tr.parts.len() {
+        let p = tr.parts[i]
+        if !parts_overlap(p.start, p.end, start, e) {
+            kept.push(TranscriptPart {
+                start: p.start
+                end: p.end
+                value: p.value.clone()
+                is_final: p.is_final
+            })
+        }
+    }
+    kept.push(TranscriptPart {
+        start
+        end: e
+        value: value.clone()
+        is_final
+    })
+    // Insertion sort by start time (small list of phrases)
+    let n = kept.len()
+    for i in 1..n {
+        loop (j: u64 = i) {
+            if j == 0 { break }
+            if kept[j - 1].start <= kept[j].start { break }
+            kept.swap(j - 1, j)
+            continue(j - 1)
+        }
+    }
+    tr.parts = move kept
+}
+
+pub fn Transcript.clear(mut tr: Transcript) {
+    tr.parts.clear()
+}
+
+pub fn clean_cjk_spacing(input: str) -> str {
+    let out = ""
+    let pending_spaces = 0u64
+    let i = 0u64
+    let n = input.len()
+    while (i < n) {
+        let b = input.byte(i)
+        if b == ' ' || b == '\t' {
+            pending_spaces += 1
+            i += 1
+            continue
+        }
+        // Check UTF-8 3-byte CJK punctuation: ，。！？、：；）】
+        let is_cjk_punct = if i + 3 <= n {
+            let s = input[i..i + 3]
+            s == "，" || s == "。" || s == "！" || s == "？" || s == "、" || s == "：" || s == "；" || s == "）" || s == "】"
+        } else {
+            false
+        }
+        if !is_cjk_punct && pending_spaces > 0 {
+            for _ in 0..pending_spaces { out.push(" ") }
+        }
+        pending_spaces = 0
+        let step = if (b & 0x80) == 0 { 1u64 }
+            else if (b & 0xE0) == 0xC0 { 2u64 }
+            else if (b & 0xF0) == 0xE0 { 3u64 }
+            else { 4u64 }
+        let end = if i + step <= n { i + step } else { n }
+        out.push(input[i..end])
+        i = end
+    }
+    out.trim().clone()
+}
+
+pub fn Transcript.text(tr: Transcript) -> str {
+    let raw = ""
+    for i in 0..tr.parts.len() {
+        raw.push(tr.parts[i].value)
+    }
+    clean_cjk_spacing(raw)
+}
+
+pub struct TranscriptHistory {
+    pub entries: Vec<str> = []
+}
+
+pub fn TranscriptHistory.save(mut h: TranscriptHistory, text: str) {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return }
+    let kept: Vec<str> = []
+    kept.push(trimmed.clone())
+    for i in 0..h.entries.len() {
+        if kept.len() >= HISTORY_MAX_ENTRIES { break }
+        if h.entries[i] != trimmed {
+            kept.push(h.entries[i].clone())
+        }
+    }
+    h.entries = move kept
+}
+
+pub fn TranscriptHistory.clear(mut h: TranscriptHistory) {
+    h.entries.clear()
+}
+
+pub fn history_title(text: str) -> str {
+    let flat = text.replace("\n", " ").replace("\r", " ").replace("\t", " ").trim().clone()
+    let chars = 0u64
+    let i = 0u64
+    let n = flat.len()
+    let cut = n
+    while (i < n) {
+        if chars == 32 {
+            cut = i
+            break
+        }
+        let b = flat.byte(i)
+        let step = if (b & 0x80) == 0 { 1u64 }
+            else if (b & 0xE0) == 0xC0 { 2u64 }
+            else if (b & 0xF0) == 0xE0 { 3u64 }
+            else { 4u64 }
+        i = if i + step <= n { i + step } else { n }
+        chars += 1
+    }
+    if cut < n {
+        "${flat[0..cut]}…"
+    } else {
+        flat
+    }
+}
+
+/// Splits comma/fullwidth-comma/newline separated vocabulary up to 60 unique entries.
+pub fn parse_vocabulary(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let normalized = raw.replace("，", ",").replace("\n", ",")
+    let parts = normalized.split(",")
+    for i in 0..parts.len() {
+        let term = parts[i].trim()
+        if term.is_empty() || term.len() > 96 { continue }
+        let dup = false
+        for j in 0..out.len() {
+            if out[j] == term { dup = true; break }
+        }
+        if !dup {
+            out.push(term.clone())
+            if out.len() >= 60 { break }
+        }
+    }
+    move out
+}
+
+fn is_ascii_letter(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+fn is_ascii_ident(b: u8) -> bool {
+    is_ascii_letter(b) || (b >= '0' && b <= '9') || b == '_' || b == '@' || b == '.' || b == '/' || b == '-'
+}
+
+fn to_ascii_lower(s: str) -> str {
+    let lower = "abcdefghijklmnopqrstuvwxyz"
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            let idx = (b - 'A').to_u64()
+            out.push(lower[idx..idx + 1])
+        } else {
+            out.push(s[i..i + 1])
+        }
+    }
+    out
+}
+
+fn dedupe_consecutive_chars(s: str) -> str {
+    let out = ""
+    let has_prev = false
+    let prev = 0u8
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !has_prev || b != prev {
+            out.push(s[i..i + 1])
+            prev = b
+            has_prev = true
+        }
+    }
+    out
+}
+
+/// Applies safe Latin casing/single-stutter restoration from user vocabulary.
+pub fn apply_local_spelling(text: str, terms: Vec<str>) -> str {
+    let latin: Vec<str> = []
+    for i in 0..terms.len() {
+        let t = terms[i]
+        let ok = t.len() >= 2
+        for j in 0..t.len() {
+            if !is_ascii_letter(t.byte(j)) { ok = false; break }
+        }
+        if ok { latin.push(t.clone()) }
+    }
+    if latin.is_empty() { return text.clone() }
+    let out = ""
+    let i = 0u64
+    let n = text.len()
+    while (i < n) {
+        let b = text.byte(i)
+        if !is_ascii_letter(b) {
+            let step = if (b & 0x80) == 0 { 1u64 }
+                else if (b & 0xE0) == 0xC0 { 2u64 }
+                else if (b & 0xF0) == 0xE0 { 3u64 }
+                else { 4u64 }
+            let end = if i + step <= n { i + step } else { n }
+            out.push(text[i..end])
+            i = end
+            continue
+        }
+        let start = i
+        while (i < n && is_ascii_letter(text.byte(i))) { i += 1 }
+        let prev_ident = start > 0 && is_ascii_ident(text.byte(start - 1))
+        let next_ident = i < n && (is_ascii_ident(text.byte(i)) && text.byte(i) != '.')
+        let word = text[start..i]
+        if prev_ident || next_ident {
+            out.push(word)
+            continue
+        }
+        let low = to_ascii_lower(word)
+        let match_count = 0u64
+        let matched = ""
+        for k in 0..latin.len() {
+            if to_ascii_lower(latin[k]) == low {
+                match_count += 1
+                matched = latin[k].clone()
+            }
+        }
+        if match_count == 0 && low.len() >= 6 {
+            let squashed = dedupe_consecutive_chars(low)
+            if squashed.len() + 1 == low.len() {
+                for k in 0..latin.len() {
+                    if to_ascii_lower(latin[k]) == squashed {
+                        match_count += 1
+                        matched = latin[k].clone()
+                    }
+                }
+            }
+        }
+        if match_count == 1 {
+            out.push(matched)
+        } else {
+            out.push(word)
+        }
+    }
+    out
+}
+
+test "hold timer and jitter reset" {
+    let h = Hold {}
+    h.down(100.0, 100.0, 1.0, 1.5)
+    assert(h.progress(1.05) is .None)
+    assert(h.progress(1.75) is .Some(_))
+    assert(!h.due(2.4))
+    assert(h.due(2.5))
+    h.moved(120.0, 100.0)
+    assert(!h.active)
+}
+
+test "flick detector hysteresis and directions" {
+    let f = FlickDetector {}
+    f.begin(100.0, 100.0)
+    assert(f.update(100.0, 70.0) == .None)
+    assert(f.update(100.0, 40.0) == .Polish)
+    assert(f.update(100.0, 60.0) == .Polish)
+    assert(f.update(100.0, 80.0) == .None)
+    assert(f.update(160.0, 100.0) == .Translate)
+    assert(f.update(40.0, 100.0) == .Hold)
+    assert(f.update(100.0, 160.0) == .Cancel)
+}
+
+test "hotkey hold and double tap lock" {
+    let g = HotkeyGesture {}
+    assert(g.key_down(1.0) == .Arm)
+    assert(!g.should_trigger_hold(1.1))
+    assert(g.should_trigger_hold(1.2))
+    g.key_up(1.15, false)
+    assert(g.key_down(1.3) == .DoubleTapLock)
+    g.reset()
+    assert(g.key_down(2.0) == .Arm)
+    g.cancel_chord()
+    assert(!g.should_trigger_hold(2.5))
+}
+
+test "transcript overlap merge and cjk punctuation" {
+    let tr = Transcript {}
+    tr.accept(0.0, 1.0, "你好 ", false)
+    tr.accept(0.0, 1.0, "你好 ，世界 ！", true)
+    tr.accept(0.0, 1.0, "旧预览", false)
+    assert(tr.text() == "你好，世界！")
+}
+
+test "history dedupes and caps at 10" {
+    let h = TranscriptHistory {}
+    for i in 0..12u64 {
+        h.save("条目 ${i}")
+    }
+    assert(h.entries.len() == 10)
+    assert(h.entries[0] == "条目 11")
+    h.save("条目 5")
+    assert(h.entries[0] == "条目 5")
+    assert(h.entries.len() == 10)
+}
+
+test "vocabulary parsing and latin spelling" {
+    let terms = parse_vocabulary("Voco，deepseek, Figma\nVoco, GitHub")
+    assert(terms.len() == 4)
+    assert(apply_local_spelling("using voco and fiigma", terms) == "using Voco and Figma")
+}
