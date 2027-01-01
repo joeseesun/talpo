@@ -54,6 +54,75 @@ pub fn chat_endpoint(base_url: str, protocol: str) -> Result<str, str> {
     }
 }
 
+pub fn models_endpoint(base_url: str, protocol: str) -> Result<str, str> {
+    let base = validate_base_url(base_url)?
+    if base.ends_with("/chat/completions") {
+        base = base[0..base.len() - 17].clone()
+    } else if base.ends_with("/messages") {
+        base = base[0..base.len() - 9].clone()
+    }
+    if base.ends_with("/models") {
+        return .Ok(base)
+    }
+    if protocol == "anthropic" {
+        if base.ends_with("/v1") {
+            .Ok("${base}/models")
+        } else {
+            .Ok("${base}/v1/models")
+        }
+    } else {
+        .Ok("${base}/models")
+    }
+}
+
+fn is_gemini_chat_model(id: str) -> bool {
+    let l = id
+    !(l.contains("embedding") || l.contains("imagen") || l.contains("veo") ||
+      l.contains("lyria") || l.contains("tts") || l.contains("aqa") ||
+      l.contains("bison") || l.contains("gecko") || l.contains("native-audio"))
+}
+
+pub fn parse_models_catalog(status: i32, body: str, is_gemini: bool) -> Result<Vec<str>, str> {
+    if status == 401 || status == 403 { return .Err("密钥无效或无权限") }
+    if status == 429 { return .Err("请求过于频繁") }
+    if status != 200 { return .Err("拉取失败 (${status})") }
+    let raw = std.bytes.of_str(body)
+    let c = std.json.Cursor.new(raw.view_of())
+    let has_data = true
+    let d = c.field("data") catch { _ => { has_data = false; c } }
+    let arr = if has_data {
+        d
+    } else {
+        c.field("models") catch { _ => c }
+    }
+    let out: Vec<str> = []
+    for idx in 0..150u64 {
+        let item = arr.index(idx) catch { _ => break }
+        let id_raw = (try { (item.field("id")?).as_str()? } catch { _ => "" })
+        if id_raw.is_empty() {
+            id_raw = (try { (item.field("model")?).as_str()? } catch { _ => "" })
+        }
+        if id_raw.is_empty() {
+            id_raw = (try { (item.field("name")?).as_str()? } catch { _ => "" })
+        }
+        let norm = id_raw.trim().clone()
+        if is_gemini && norm.starts_with("models/") {
+            norm = norm[7..norm.len()].clone()
+        }
+        if norm.is_empty() { continue }
+        if is_gemini && !is_gemini_chat_model(norm) { continue }
+        let dup = false
+        for j in 0..out.len() {
+            if out[j] == norm { dup = true; break }
+        }
+        if !dup {
+            out.push(norm)
+            if out.len() >= 120 { break }
+        }
+    }
+    .Ok(move out)
+}
+
 pub fn asr_endpoint(base_url: str, protocol: str) -> Result<str, str> {
     let base = validate_base_url(base_url)?
     if protocol == "deepseek" {
@@ -283,4 +352,26 @@ test "anti-injection transcript prompt wrapping" {
     assert(code_sys.contains("camelCase"))
     let chat_sys = system_prompt_with_context(.Polish, "chat")
     assert(chat_sys.contains("instant messaging"))
+}
+
+test "models endpoint and catalog parsing" {
+    assert(models_endpoint("https://api.deepseek.com/v1/chat/completions", "openai") is .Ok("https://api.deepseek.com/v1/models"))
+    assert(models_endpoint("https://api.anthropic.com", "anthropic") is .Ok("https://api.anthropic.com/v1/models"))
+    let body = "{\"data\":[{\"id\":\"deepseek-flash\"},{\"id\":\"deepseek-v4-pro\"},{\"id\":\"deepseek-flash\"}]}"
+    match parse_models_catalog(200, body, false) {
+        .Ok(list) => {
+            assert(list.len() == 2)
+            assert(list[0] == "deepseek-flash")
+            assert(list[1] == "deepseek-v4-pro")
+        }
+        .Err(_) => assert(false)
+    }
+    let gem = "{\"models\":[{\"name\":\"models/gemini-4-hydrogen\"},{\"name\":\"models/text-embedding-004\"}]}"
+    match parse_models_catalog(200, gem, true) {
+        .Ok(list) => {
+            assert(list.len() == 1)
+            assert(list[0] == "gemini-4-hydrogen")
+        }
+        .Err(_) => assert(false)
+    }
 }

@@ -28,6 +28,8 @@ pub enum FieldId {
     LlmBaseUrl
     LlmModel
     LlmKey
+    ModelCatalogSearch
+    AgentCustomModel
     AsrWorkspace
     AsrModel
     AsrTerms
@@ -64,7 +66,6 @@ pub enum Msg {
     SetTranslateHotkey(u64)
     SetHoldMs(u64)
     SetQuickBtn(u64)
-    ToggleForceTouch
     ToggleFlick
     ToggleFillerScrub
     ToggleAppAware
@@ -88,8 +89,18 @@ pub enum Msg {
     PickAgentPath(u64)
     TestAgent(u64)
     SetAgentDefault(u64)
+    ToggleAgentEditor(u64)
+    SelectAgentModel(u64, str)
+    SaveAgentCustomModel(u64)
+    SelectAgentEffort(u64, str)
     CopyAgentInstall(u64)
 
+    OpenProviderGallery
+    EditProvider(u64)
+    CloseProviderEditor
+    PasteLlmKey
+    FetchProviderModels
+    PickFetchedModel(u64)
     SelectLlmProvider(u64)
     SetCustomProtocol(bool)
     PickLlmPresetModel(u64)
@@ -99,7 +110,10 @@ pub enum Msg {
 
     // ASR
     SetAsrModeCloud(bool)
+    ScanLocalAsr
+    SelectLocalAsr(u64)
     SelectAsrProvider(u64)
+    PasteAsrKey
     ToggleAsrProofread
     SaveAsr
     ClearAsrKey
@@ -131,6 +145,7 @@ pub struct AppState {
     pub cfg: voco.config.AppConfig = voco.config.AppConfig {}
     pub history: voco.core.TranscriptHistory = voco.core.TranscriptHistory {}
     pub agents: Vec<voco.agents.DetectedAgent> = []
+    pub local_asr_models: Vec<voco.local_asr.LocalAsrModel> = []
     pub imgs: VocoImages = VocoImages {
         icon_default: ui.ImageId.none()
         icon_comic: ui.ImageId.none()
@@ -155,11 +170,19 @@ pub struct AppState {
     pub edit_proxy: str = ""
     pub edit_history_search: str = ""
     pub selected_llm_idx: u64 = 0
+    pub provider_view_mode: u64 = 0   // 0=list, 1=gallery, 2=editor
     pub edit_llm_base: str = ""
     pub edit_llm_model: str = ""
     pub edit_llm_protocol: str = "openai"
     pub edit_llm_key: str = ""
     pub llm_has_key: bool = false
+    pub fetched_models: Vec<str> = []
+    pub fetched_provider_id: str = ""
+    pub edit_model_search: str = ""
+    pub fetch_models_status: str = ""
+
+    pub expanded_agent_idx: u64 = 999
+    pub edit_agent_model: str = ""
 
     pub selected_asr_idx: u64 = 0
     pub edit_asr_ws: str = ""
@@ -181,6 +204,7 @@ pub struct AppState {
     pub agent_status_idx: u64 = 999
     pub llm_status: str = ""
     pub asr_status: str = ""
+    pub local_asr_status: str = ""
     pub tts_status: str = ""
     pub copied_install_idx: u64 = 999
     pub copied_install_ticks: u64 = 0

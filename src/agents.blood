@@ -120,38 +120,48 @@ pub fn scan_agents(cfg: voco.config.AppConfig) -> Vec<DetectedAgent> needs { std
     move found
 }
 
-pub fn build_prompt_args(agent_id: str, model: str, prompt: str) -> Vec<str> {
+pub fn build_prompt_args(agent_id: str, model: str, effort: str, prompt: str) -> Vec<str> {
     let args: Vec<str> = []
+    let mdl = model.trim()
+    let eff = effort.trim()
     match agent_id {
         "cli-claude" => {
             args.push("-p")
             args.push(prompt.clone())
-            if !model.trim().is_empty() {
+            if !mdl.is_empty() {
                 args.push("--model")
-                args.push(model.trim().clone())
+                args.push(mdl.clone())
+            }
+            if !eff.is_empty() {
+                args.push("--effort")
+                args.push(eff.clone())
             }
         }
         "cli-codex" => {
             args.push("exec")
-            if !model.trim().is_empty() {
+            if !mdl.is_empty() {
                 args.push("-m")
-                args.push(model.trim().clone())
+                args.push(mdl.clone())
+            }
+            if !eff.is_empty() {
+                args.push("-c")
+                args.push("model_reasoning_effort=\"${eff}\"")
             }
             args.push(prompt.clone())
         }
-        "cli-gemini" => {
+        "cli-gemini" | "cli-qwen" | "cli-kimi" | "cli-grok" | "cli-dsh" | "cli-antigravity" => {
             args.push("-p")
             args.push(prompt.clone())
-            if !model.trim().is_empty() {
+            if !mdl.is_empty() {
                 args.push("-m")
-                args.push(model.trim().clone())
+                args.push(mdl.clone())
             }
         }
         "cli-opencode" | "cli-kilo" => {
             args.push("run")
-            if !model.trim().is_empty() {
+            if !mdl.is_empty() {
                 args.push("-m")
-                args.push(model.trim().clone())
+                args.push(mdl.clone())
             }
             args.push(prompt.clone())
         }
@@ -164,12 +174,12 @@ pub fn build_prompt_args(agent_id: str, model: str, prompt: str) -> Vec<str> {
 }
 
 /// Executes a local CLI Agent headless prompt with a 25s timeout.
-pub fn run_agent_prompt(agent_path: str, agent_id: str, model: str, prompt: str) -> Result<str, str> needs { std.sys.Process } {
+pub fn run_agent_prompt(agent_path: str, agent_id: str, model: str, effort: str, prompt: str) -> Result<str, str> needs { std.sys.Process } {
     if agent_path.trim().is_empty() {
         return .Err("未找到该 Agent 可执行文件")
     }
     let cmd = std.sys.command(agent_path)
-    let args = build_prompt_args(agent_id, model, prompt)
+    let args = build_prompt_args(agent_id, model, effort, prompt)
     for i in 0..args.len() {
         std.sys.arg(mut cmd, args[i])
     }
@@ -189,16 +199,18 @@ pub fn run_agent_prompt(agent_path: str, agent_id: str, model: str, prompt: str)
 }
 
 test "build prompt args for major cli agents" {
-    let claude = build_prompt_args("cli-claude", "sonnet", "hello")
-    assert(claude.len() == 4)
+    let claude = build_prompt_args("cli-claude", "claude-sonnet-5-5", "medium", "hello")
+    assert(claude.len() == 6)
     assert(claude[0] == "-p")
     assert(claude[2] == "--model")
+    assert(claude[4] == "--effort")
 
-    let codex = build_prompt_args("cli-codex", "o4-mini", "hi")
+    let codex = build_prompt_args("cli-codex", "gpt-5.6-codex", "high", "hi")
     assert(codex[0] == "exec")
     assert(codex[1] == "-m")
+    assert(codex[3] == "-c")
 
-    let opencode = build_prompt_args("cli-opencode", "", "test")
+    let opencode = build_prompt_args("cli-opencode", "", "", "test")
     assert(opencode.len() == 2)
     assert(opencode[0] == "run")
 }

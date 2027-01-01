@@ -48,14 +48,13 @@ void voco_sync_config(
     int32_t auto_paste,
     int32_t hotkey_mode,      // 0=right_option, 1=left_option, 2=right_command, 3=fn, 4=right_control, 5=opt_space, 6=ctrl_space, 7=off
     int32_t translate_hotkey, // 0=opt_shift_space, 1=ctrl_shift_t, 2=off
-    int32_t hold_ms,          // 0=off, 500, 800, 1500
+    int32_t hold_ms,          // 0=off, 250, 350, 500, 800
     int32_t quick_button,     // 0=side, 1=middle, 2=off
-    int32_t force_touch_enabled,
     int32_t flick_enabled,
     int32_t haptics_enabled,
     int32_t sound_enabled,
     int32_t mute_during_record,
-    int32_t cloud_asr_active,
+    int32_t asr_backend_mode, // 0=sensevoice_builtin, 1=apple_only, 2=delegate_to_blood
     const char *vocab_csv,
     const char *proxy_url
 );
@@ -116,6 +115,8 @@ int32_t voco_tts_is_speaking(void);
 
 // System utilities
 void voco_clipboard_set(const char *text);
+int32_t voco_clipboard_get(char *out_buf, int32_t out_cap);
+int32_t voco_list_dir_files(const char *dir_path, char *out_buf, int32_t out_cap);
 void voco_open_url(const char *url);
 void voco_reveal_app(void);
 int32_t voco_pick_executable(char *out_path, int32_t out_cap);

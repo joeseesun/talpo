@@ -36,12 +36,11 @@ pub extern service VocoMac {
         translate_hotkey: i32,
         hold_ms: i32,
         quick_button: i32,
-        force_touch_enabled: i32,
         flick_enabled: i32,
         haptics_enabled: i32,
         sound_enabled: i32,
         mute_during_record: i32,
-        cloud_asr_active: i32,
+        asr_backend_mode: i32,
         vocab_csv: std.ffi.CStr,
         proxy_url: std.ffi.CStr,
     ) = "voco_sync_config"
@@ -97,6 +96,8 @@ pub extern service VocoMac {
     fn tts_is_speaking() -> i32 = "voco_tts_is_speaking"
 
     fn clipboard_set(text: std.ffi.CStr) = "voco_clipboard_set"
+    fn clipboard_get(@ptr out_buf: [u8], out_cap: i32) -> i32 = "voco_clipboard_get"
+    fn list_dir_files(dir_path: std.ffi.CStr, @ptr out_buf: [u8], out_cap: i32) -> i32 = "voco_list_dir_files"
     fn open_url(url: std.ffi.CStr) = "voco_open_url"
     fn reveal_app() = "voco_reveal_app"
     fn pick_executable(@ptr out_path: [u8], out_cap: i32) -> i32 = "voco_pick_executable"
@@ -218,6 +219,36 @@ pub fn http_upload_wav(url: str, auth_header: str, model_field: str, wav: [u8], 
         }
     }
     (status, buf_to_str(resp.view_of(), n))
+}
+
+pub fn http_get(url: str, headers_nl: str, timeout_sec: i32) -> (i32, str) needs { VocoMac } {
+    let empty: Vec<u8> = []
+    let resp: Vec<u8> = Vec.filled(524_288, 0)
+    let status = 0i32
+    let n = 0i32
+    with_cstr("GET") { m =>
+        with_cstr(url) { u =>
+            with_cstr(headers_nl) { h =>
+                n = VocoMac.http_request(m, u, h, empty.view_of(), 0, resp.view_of(), 524_288, mut status, timeout_sec)
+            }
+        }
+    }
+    (status, buf_to_str(resp.view_of(), n))
+}
+
+pub fn clipboard_get() -> str needs { VocoMac } {
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let n = VocoMac.clipboard_get(buf.view_of(), 4096)
+    buf_to_str(buf.view_of(), n)
+}
+
+pub fn list_dir_files(dir_path: str) -> str needs { VocoMac } {
+    let buf: Vec<u8> = Vec.filled(32_768, 0)
+    let n = 0i32
+    with_cstr(dir_path) { cs =>
+        n = VocoMac.list_dir_files(cs, buf.view_of(), 32_768)
+    }
+    buf_to_str(buf.view_of(), n)
 }
 
 pub fn pick_executable() -> str needs { VocoMac } {

@@ -91,6 +91,7 @@ pub struct ProviderPreset {
     pub id: str
     pub name: str
     pub group: str
+    pub blurb: str
     pub protocol: str
     pub base_url: str
     pub model: str
@@ -98,143 +99,157 @@ pub struct ProviderPreset {
     pub models: Vec<str>
 }
 
-/// Mirror of Sip's LLM provider catalog.
+/// Mirror of Sip's latest LLM provider catalog.
 pub fn llm_presets() -> Vec<ProviderPreset> {
     [
         ProviderPreset {
             id: "deepseek"
             name: "DeepSeek"
-            group: "provider"
+            group: "cn"
+            blurb: "便宜、中文好、直连"
             protocol: "openai"
             base_url: "https://api.deepseek.com/v1"
-            model: "deepseek-chat"
+            model: "deepseek-flash"
             needs_key: true
-            models: ["deepseek-chat", "deepseek-reasoner", "deepseek-flash"]
-        },
-        ProviderPreset {
-            id: "openai"
-            name: "OpenAI"
-            group: "provider"
-            protocol: "openai"
-            base_url: "https://api.openai.com/v1"
-            model: "gpt-4o-mini"
-            needs_key: true
-            models: ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"]
+            models: ["deepseek-flash", "deepseek-v4-pro"]
         },
         ProviderPreset {
             id: "anthropic"
             name: "Claude"
-            group: "provider"
+            group: "global"
+            blurb: "Anthropic 官方"
             protocol: "anthropic"
             base_url: "https://api.anthropic.com"
-            model: "claude-sonnet-4-5"
+            model: "claude-sonnet-5-5"
             needs_key: true
-            models: ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-5"]
+            models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+        },
+        ProviderPreset {
+            id: "openai"
+            name: "OpenAI"
+            group: "global"
+            blurb: "GPT-5.6 系列"
+            protocol: "openai"
+            base_url: "https://api.openai.com/v1"
+            model: "gpt-5.6-luna"
+            needs_key: true
+            models: ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"]
         },
         ProviderPreset {
             id: "google-gemini"
             name: "Gemini"
-            group: "provider"
+            group: "global"
+            blurb: "Google AI Studio"
             protocol: "openai"
             base_url: "https://generativelanguage.googleapis.com/v1beta/openai"
-            model: "gemini-2.5-flash"
+            model: "gemini-4-hydrogen"
             needs_key: true
-            models: ["gemini-2.5-flash", "gemini-2.5-pro"]
-        },
-        ProviderPreset {
-            id: "qwen-cn"
-            name: "通义千问"
-            group: "provider"
-            protocol: "openai"
-            base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
-            model: "qwen-plus"
-            needs_key: true
-            models: ["qwen-plus", "qwen-turbo", "qwen-max"]
-        },
-        ProviderPreset {
-            id: "doubao"
-            name: "豆包"
-            group: "provider"
-            protocol: "openai"
-            base_url: "https://ark.cn-beijing.volces.com/api/v3"
-            model: "doubao-1-5-pro-32k"
-            needs_key: true
-            models: ["doubao-1-5-pro-32k", "doubao-1-5-lite-32k"]
+            models: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"]
         },
         ProviderPreset {
             id: "moonshot"
             name: "Kimi"
-            group: "provider"
+            group: "cn"
+            blurb: "月之暗面"
             protocol: "openai"
             base_url: "https://api.moonshot.cn/v1"
-            model: "kimi-k2-0711-preview"
+            model: "kimi-k3"
             needs_key: true
-            models: ["kimi-k2-0711-preview", "moonshot-v1-8k"]
+            models: ["kimi-k3", "kimi-k2.6"]
+        },
+        ProviderPreset {
+            id: "qwen-cn"
+            name: "通义千问"
+            group: "cn"
+            blurb: "阿里云百炼"
+            protocol: "openai"
+            base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+            model: "qwen3.8-flash"
+            needs_key: true
+            models: ["qwen3.8-flash", "qwen3.5", "qwen3-max"]
         },
         ProviderPreset {
             id: "zhipu"
             name: "智谱 GLM"
-            group: "provider"
+            group: "cn"
+            blurb: "智谱开放平台"
             protocol: "openai"
             base_url: "https://open.bigmodel.cn/api/paas/v4"
-            model: "glm-4-flash"
+            model: "glm-5.3-flash"
             needs_key: true
-            models: ["glm-4-flash", "glm-4-plus"]
+            models: ["glm-5.3-flash", "glm-5"]
+        },
+        ProviderPreset {
+            id: "doubao"
+            name: "豆包"
+            group: "cn"
+            blurb: "火山方舟"
+            protocol: "openai"
+            base_url: "https://ark.cn-beijing.volces.com/api/v3"
+            model: "doubao-seed-2.0"
+            needs_key: true
+            models: ["doubao-seed-2.0", "doubao-seed-1-6"]
         },
         ProviderPreset {
             id: "minimax-cn"
             name: "MiniMax"
-            group: "provider"
+            group: "cn"
+            blurb: "MiniMax 开放平台"
             protocol: "openai"
             base_url: "https://api.minimaxi.com/v1"
-            model: "MiniMax-Text-01"
+            model: "MiniMax-M2.5"
             needs_key: true
-            models: ["MiniMax-Text-01"]
+            models: ["MiniMax-M2.5", "MiniMax-Text-01"]
         },
         ProviderPreset {
             id: "mimo"
             name: "小米 MiMo"
-            group: "provider"
+            group: "cn"
+            blurb: "小米 MiMo 平台"
             protocol: "openai"
             base_url: "https://api.xiaomimimo.com/v1"
-            model: "mimo-v2-flash"
+            model: "mimo-v2.6-flash"
             needs_key: true
-            models: ["mimo-v2-flash"]
+            models: ["mimo-v2.6-flash"]
         },
         ProviderPreset {
             id: "stepfun"
             name: "阶跃星辰"
-            group: "provider"
+            group: "cn"
+            blurb: "阶跃开放平台"
             protocol: "openai"
             base_url: "https://api.stepfun.com/v1"
-            model: "step-2-mini"
+            model: "step-3.5-flash"
             needs_key: true
-            models: ["step-2-mini", "step-1-8k"]
+            models: ["step-3.5-flash"]
         },
         ProviderPreset {
             id: "siliconflow"
             name: "硅基流动"
             group: "relay"
+            blurb: "国内开源聚合"
             protocol: "openai"
             base_url: "https://api.siliconflow.cn/v1"
-            model: "deepseek-ai/DeepSeek-V3"
+            model: "deepseek-ai/deepseek-v4-flash"
             needs_key: true
-            models: ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-7B-Instruct"]
+            models: ["deepseek-ai/deepseek-v4-flash", "deepseek-ai/deepseek-v4-pro"]
         },
         ProviderPreset {
             id: "openrouter"
             name: "OpenRouter"
             group: "relay"
+            blurb: "全球模型聚合"
             protocol: "openai"
             base_url: "https://openrouter.ai/api/v1"
-            model: "anthropic/claude-sonnet-4"
+            model: "anthropic/claude-sonnet-5.5"
             needs_key: true
-            models: ["anthropic/claude-sonnet-4", "deepseek/deepseek-chat"]
+            models: ["anthropic/claude-sonnet-5.5", "deepseek/deepseek-v4-flash"]
         },
         ProviderPreset {
             id: "tokendance"
             name: "TokenDance"
             group: "relay"
+            blurb: "统一网关"
             protocol: "openai"
             base_url: "https://tokendance.space/gateway/v1"
             model: "deepseek-v4-flash"
@@ -245,16 +260,18 @@ pub fn llm_presets() -> Vec<ProviderPreset> {
             id: "opencode-go"
             name: "OpenCode Go"
             group: "relay"
+            blurb: "多模型高速"
             protocol: "openai"
             base_url: "https://opencode.ai/zen/go/v1"
             model: "deepseek-v4.1-flash"
             needs_key: true
-            models: ["deepseek-v4.1-flash", "glm-5.3-flash", "kimi-k3"]
+            models: ["deepseek-v4.1-flash", "glm-5.3-flash", "kimi-k3", "longcat-2.0", "mimo-v2.6-flash"]
         },
         ProviderPreset {
             id: "groq"
             name: "Groq"
-            group: "provider"
+            group: "global"
+            blurb: "极速推理"
             protocol: "openai"
             base_url: "https://api.groq.com/openai/v1"
             model: "llama-3.3-70b-versatile"
@@ -264,27 +281,30 @@ pub fn llm_presets() -> Vec<ProviderPreset> {
         ProviderPreset {
             id: "xai"
             name: "xAI"
-            group: "provider"
+            group: "global"
+            blurb: "Grok 系列"
             protocol: "openai"
             base_url: "https://api.x.ai/v1"
-            model: "grok-3-mini"
+            model: "grok-4.5"
             needs_key: true
-            models: ["grok-3-mini", "grok-3"]
+            models: ["grok-4.5", "grok-4.3"]
         },
         ProviderPreset {
             id: "ollama"
             name: "Ollama"
             group: "local"
+            blurb: "本机开源模型"
             protocol: "openai"
             base_url: "http://127.0.0.1:11434/v1"
             model: "qwen3.5"
             needs_key: false
-            models: ["qwen3.5", "gemma4", "llama3.2"]
+            models: ["qwen3.5", "gemma4", "gpt-oss:20b"]
         },
         ProviderPreset {
             id: "lmstudio"
             name: "LM Studio"
             group: "local"
+            blurb: "本机桌面服务"
             protocol: "openai"
             base_url: "http://127.0.0.1:1234/v1"
             model: ""
@@ -295,6 +315,7 @@ pub fn llm_presets() -> Vec<ProviderPreset> {
             id: "magpie"
             name: "Magpie"
             group: "local"
+            blurb: "本机统一网关"
             protocol: "openai"
             base_url: "http://127.0.0.1:3425/v1"
             model: ""
@@ -303,8 +324,9 @@ pub fn llm_presets() -> Vec<ProviderPreset> {
         },
         ProviderPreset {
             id: "custom"
-            name: "自定义"
-            group: "provider"
+            name: "自定义接口"
+            group: "custom"
+            blurb: "OpenAI / Anthropic"
             protocol: "openai"
             base_url: ""
             model: ""
@@ -325,6 +347,7 @@ pub fn find_llm_preset(id: str) -> Option<ProviderPreset> {
                 id: p.id.clone()
                 name: p.name.clone()
                 group: p.group.clone()
+                blurb: p.blurb.clone()
                 protocol: p.protocol.clone()
                 base_url: p.base_url.clone()
                 model: p.model.clone()
@@ -344,35 +367,37 @@ pub struct AgentPreset {
     pub install_cmd: str
     pub docs_url: str
     pub summary: str
+    pub models: Vec<str>
+    pub efforts: Vec<str>
 }
 
-/// All 24 local CLI Agents mirrored from Sip.
+/// All 24 local CLI Agents mirrored from Sip, with latest selectable models & efforts.
 pub fn agent_presets() -> Vec<AgentPreset> {
     [
-        AgentPreset { id: "cli-claude", name: "Claude Code", exe: "claude", login_cmd: "claude", install_cmd: "npm i -g @anthropic-ai/claude-code", docs_url: "https://docs.anthropic.com/en/docs/claude-code", summary: "Anthropic 官方编程助手" },
-        AgentPreset { id: "cli-codex", name: "Codex CLI", exe: "codex", login_cmd: "codex login", install_cmd: "npm i -g @openai/codex", docs_url: "https://github.com/openai/codex", summary: "OpenAI Codex CLI" },
-        AgentPreset { id: "cli-antigravity", name: "Antigravity", exe: "agy", login_cmd: "agy login", install_cmd: "brew install antigravity", docs_url: "https://antigravity.dev", summary: "Google Antigravity CLI" },
-        AgentPreset { id: "cli-gemini", name: "Gemini CLI", exe: "gemini", login_cmd: "gemini", install_cmd: "npm i -g @google/gemini-cli", docs_url: "https://github.com/google-gemini/gemini-cli", summary: "Google Gemini CLI" },
-        AgentPreset { id: "cli-qwen", name: "Qwen Code", exe: "qwen", login_cmd: "qwen", install_cmd: "npm i -g @qwen-code/qwen-code", docs_url: "https://github.com/QwenLM/qwen-code", summary: "阿里通义 Qwen Code CLI" },
-        AgentPreset { id: "cli-kimi", name: "Kimi Code", exe: "kimi", login_cmd: "kimi", install_cmd: "npm i -g @moonshot-ai/kimi-cli", docs_url: "https://platform.moonshot.cn", summary: "月之暗面 Kimi Code CLI" },
-        AgentPreset { id: "cli-opencode", name: "OpenCode", exe: "opencode", login_cmd: "opencode auth login", install_cmd: "brew install anomalyco/tap/opencode", docs_url: "https://opencode.ai", summary: "开源多模型编程助手" },
-        AgentPreset { id: "cli-copilot", name: "Copilot CLI", exe: "copilot", login_cmd: "gh auth login", install_cmd: "npm i -g @github/copilot", docs_url: "https://github.com/features/copilot", summary: "GitHub Copilot CLI" },
-        AgentPreset { id: "cli-cursor", name: "Cursor CLI", exe: "cursor-agent", login_cmd: "cursor-agent login", install_cmd: "curl https://cursor.com/install -fsS | bash", docs_url: "https://cursor.com", summary: "Cursor Agent CLI" },
-        AgentPreset { id: "cli-grok", name: "Grok CLI", exe: "grok", login_cmd: "grok login", install_cmd: "npm i -g @xai-official/grok", docs_url: "https://x.ai", summary: "xAI Grok CLI" },
-        AgentPreset { id: "cli-dsh", name: "DeepSeek Harness", exe: "dsh", login_cmd: "dsh login", install_cmd: "npm i -g @deepseek-ai/dsh", docs_url: "https://deepseek.com", summary: "DeepSeek Harness CLI" },
-        AgentPreset { id: "cli-codebuddy", name: "CodeBuddy", exe: "codebuddy", login_cmd: "codebuddy login", install_cmd: "npm i -g @tencent-ai/codebuddy-code", docs_url: "https://copilot.tencent.com", summary: "腾讯 CodeBuddy CLI" },
-        AgentPreset { id: "cli-kilo", name: "Kilocode", exe: "kilo", login_cmd: "kilo auth login", install_cmd: "npm i -g @kilocode/cli", docs_url: "https://kilocode.ai", summary: "Kilocode CLI" },
-        AgentPreset { id: "cli-mimo", name: "MiMo Code", exe: "mimo", login_cmd: "mimo login", install_cmd: "npm i -g @xiaomimimo/mimo-cli", docs_url: "https://mimo.mi.com", summary: "小米 MiMo Code CLI" },
-        AgentPreset { id: "cli-goose", name: "Goose", exe: "goose", login_cmd: "goose configure", install_cmd: "brew install block-goose-cli", docs_url: "https://block.github.io/goose", summary: "Block Goose Agent CLI" },
-        AgentPreset { id: "cli-kiro", name: "Kiro CLI", exe: "kiro-cli", login_cmd: "kiro-cli login", install_cmd: "brew install kiro-cli", docs_url: "https://kiro.dev", summary: "Kiro CLI" },
-        AgentPreset { id: "cli-auggie", name: "Auggie", exe: "auggie", login_cmd: "auggie login", install_cmd: "npm i -g @augmentcode/auggie", docs_url: "https://augmentcode.com", summary: "Augment Auggie CLI" },
-        AgentPreset { id: "cli-droid", name: "Droid", exe: "droid", login_cmd: "droid login", install_cmd: "curl -fsSL https://app.factory.ai/cli | sh", docs_url: "https://factory.ai", summary: "Factory Droid CLI" },
-        AgentPreset { id: "cli-cline", name: "Cline CLI", exe: "cline", login_cmd: "cline auth", install_cmd: "npm i -g cline", docs_url: "https://cline.bot", summary: "Cline 本地 CLI" },
-        AgentPreset { id: "cli-hermes", name: "Hermes", exe: "hermes", login_cmd: "hermes login", install_cmd: "pip install hermes-agent", docs_url: "https://nousresearch.com", summary: "NousResearch Hermes CLI" },
-        AgentPreset { id: "cli-devin", name: "Devin CLI", exe: "devin", login_cmd: "devin login", install_cmd: "curl -fsSL https://cli.devin.ai/install | sh", docs_url: "https://devin.ai", summary: "Devin CLI" },
-        AgentPreset { id: "cli-omp", name: "Oh My Pi", exe: "omp", login_cmd: "omp login", install_cmd: "npm i -g oh-my-pi", docs_url: "https://github.com", summary: "OMP 编码代理 CLI" },
-        AgentPreset { id: "cli-qodercn", name: "Qoder CLI", exe: "qoderclicn", login_cmd: "qoderclicn login", install_cmd: "npm i -g @qoder/cli", docs_url: "https://qoder.com", summary: "Qoder CLI（含中国版）" },
-        AgentPreset { id: "cli-doubao", name: "豆包 CLI", exe: "doubao", login_cmd: "doubao login", install_cmd: "npm i -g @bytedance/doubao-cli", docs_url: "https://www.doubao.com", summary: "字节官方豆包 CLI" },
+        AgentPreset { id: "cli-claude", name: "Claude Code", exe: "claude", login_cmd: "claude", install_cmd: "npm i -g @anthropic-ai/claude-code", docs_url: "https://docs.anthropic.com/en/docs/claude-code", summary: "Anthropic 官方编程助手", models: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"], efforts: ["low", "medium", "high"] },
+        AgentPreset { id: "cli-codex", name: "Codex CLI", exe: "codex", login_cmd: "codex login", install_cmd: "npm i -g @openai/codex", docs_url: "https://github.com/openai/codex", summary: "OpenAI Codex CLI", models: ["gpt-5.6-codex", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"], efforts: ["minimal", "low", "medium", "high", "xhigh"] },
+        AgentPreset { id: "cli-antigravity", name: "Antigravity", exe: "agy", login_cmd: "agy login", install_cmd: "brew install antigravity", docs_url: "https://antigravity.dev", summary: "Google Antigravity CLI", models: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"], efforts: ["low", "medium", "high"] },
+        AgentPreset { id: "cli-gemini", name: "Gemini CLI", exe: "gemini", login_cmd: "gemini", install_cmd: "npm i -g @google/gemini-cli", docs_url: "https://github.com/google-gemini/gemini-cli", summary: "Google Gemini CLI", models: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"], efforts: [] },
+        AgentPreset { id: "cli-qwen", name: "Qwen Code", exe: "qwen", login_cmd: "qwen", install_cmd: "npm i -g @qwen-code/qwen-code", docs_url: "https://github.com/QwenLM/qwen-code", summary: "阿里通义 Qwen Code CLI", models: ["qwen3.8-flash", "qwen3.5", "qwen3-max"], efforts: [] },
+        AgentPreset { id: "cli-kimi", name: "Kimi Code", exe: "kimi", login_cmd: "kimi", install_cmd: "npm i -g @moonshot-ai/kimi-cli", docs_url: "https://platform.moonshot.cn", summary: "月之暗面 Kimi Code CLI", models: ["kimi-k3", "kimi-k2.6"], efforts: [] },
+        AgentPreset { id: "cli-opencode", name: "OpenCode", exe: "opencode", login_cmd: "opencode auth login", install_cmd: "brew install anomalyco/tap/opencode", docs_url: "https://opencode.ai", summary: "开源多模型编程助手", models: ["deepseek/deepseek-flash", "anthropic/claude-sonnet-5.5", "openai/gpt-5.6-luna"], efforts: [] },
+        AgentPreset { id: "cli-copilot", name: "Copilot CLI", exe: "copilot", login_cmd: "gh auth login", install_cmd: "npm i -g @github/copilot", docs_url: "https://github.com/features/copilot", summary: "GitHub Copilot CLI", models: ["claude-sonnet-5.5", "gpt-5.6-luna"], efforts: [] },
+        AgentPreset { id: "cli-cursor", name: "Cursor CLI", exe: "cursor-agent", login_cmd: "cursor-agent login", install_cmd: "curl https://cursor.com/install -fsS | bash", docs_url: "https://cursor.com", summary: "Cursor Agent CLI", models: ["auto", "claude-sonnet-5.5", "gpt-5.6-codex"], efforts: [] },
+        AgentPreset { id: "cli-grok", name: "Grok CLI", exe: "grok", login_cmd: "grok login", install_cmd: "npm i -g @xai-official/grok", docs_url: "https://x.ai", summary: "xAI Grok CLI", models: ["grok-4.5", "grok-4.3"], efforts: [] },
+        AgentPreset { id: "cli-dsh", name: "DeepSeek Harness", exe: "dsh", login_cmd: "dsh login", install_cmd: "npm i -g @deepseek-ai/dsh", docs_url: "https://deepseek.com", summary: "DeepSeek Harness CLI", models: ["deepseek-flash", "deepseek-v4-pro"], efforts: [] },
+        AgentPreset { id: "cli-codebuddy", name: "CodeBuddy", exe: "codebuddy", login_cmd: "codebuddy login", install_cmd: "npm i -g @tencent-ai/codebuddy-code", docs_url: "https://copilot.tencent.com", summary: "腾讯 CodeBuddy CLI", models: [], efforts: [] },
+        AgentPreset { id: "cli-kilo", name: "Kilocode", exe: "kilo", login_cmd: "kilo auth login", install_cmd: "npm i -g @kilocode/cli", docs_url: "https://kilocode.ai", summary: "Kilocode CLI", models: [], efforts: [] },
+        AgentPreset { id: "cli-mimo", name: "MiMo Code", exe: "mimo", login_cmd: "mimo login", install_cmd: "npm i -g @xiaomimimo/mimo-cli", docs_url: "https://mimo.mi.com", summary: "小米 MiMo Code CLI", models: ["mimo-v2.6-flash"], efforts: [] },
+        AgentPreset { id: "cli-goose", name: "Goose", exe: "goose", login_cmd: "goose configure", install_cmd: "brew install block-goose-cli", docs_url: "https://block.github.io/goose", summary: "Block Goose Agent CLI", models: [], efforts: [] },
+        AgentPreset { id: "cli-kiro", name: "Kiro CLI", exe: "kiro-cli", login_cmd: "kiro-cli login", install_cmd: "brew install kiro-cli", docs_url: "https://kiro.dev", summary: "Kiro CLI", models: [], efforts: [] },
+        AgentPreset { id: "cli-auggie", name: "Auggie", exe: "auggie", login_cmd: "auggie login", install_cmd: "npm i -g @augmentcode/auggie", docs_url: "https://augmentcode.com", summary: "Augment Auggie CLI", models: [], efforts: [] },
+        AgentPreset { id: "cli-droid", name: "Droid", exe: "droid", login_cmd: "droid login", install_cmd: "curl -fsSL https://app.factory.ai/cli | sh", docs_url: "https://factory.ai", summary: "Factory Droid CLI", models: [], efforts: [] },
+        AgentPreset { id: "cli-cline", name: "Cline CLI", exe: "cline", login_cmd: "cline auth", install_cmd: "npm i -g cline", docs_url: "https://cline.bot", summary: "Cline 本地 CLI", models: [], efforts: [] },
+        AgentPreset { id: "cli-hermes", name: "Hermes", exe: "hermes", login_cmd: "hermes login", install_cmd: "pip install hermes-agent", docs_url: "https://nousresearch.com", summary: "NousResearch Hermes CLI", models: [], efforts: [] },
+        AgentPreset { id: "cli-devin", name: "Devin CLI", exe: "devin", login_cmd: "devin login", install_cmd: "curl -fsSL https://cli.devin.ai/install | sh", docs_url: "https://devin.ai", summary: "Devin CLI", models: [], efforts: [] },
+        AgentPreset { id: "cli-omp", name: "Oh My Pi", exe: "omp", login_cmd: "omp login", install_cmd: "npm i -g oh-my-pi", docs_url: "https://github.com", summary: "OMP 编码代理 CLI", models: [], efforts: [] },
+        AgentPreset { id: "cli-qodercn", name: "Qoder CLI", exe: "qoderclicn", login_cmd: "qoderclicn login", install_cmd: "npm i -g @qoder/cli", docs_url: "https://qoder.com", summary: "Qoder CLI（含中国版）", models: [], efforts: [] },
+        AgentPreset { id: "cli-doubao", name: "豆包 CLI", exe: "doubao", login_cmd: "doubao login", install_cmd: "npm i -g @bytedance/doubao-cli", docs_url: "https://www.doubao.com", summary: "字节官方豆包 CLI", models: ["doubao-seed-2.0"], efforts: [] },
     ]
 }
 
@@ -381,6 +406,10 @@ pub fn find_agent_preset(id: str) -> Option<AgentPreset> {
     for i in 0..list.len() {
         if list[i].id == id {
             let a = list[i]
+            let models: Vec<str> = []
+            for j in 0..a.models.len() { models.push(a.models[j].clone()) }
+            let efforts: Vec<str> = []
+            for j in 0..a.efforts.len() { efforts.push(a.efforts[j].clone()) }
             return .Some(AgentPreset {
                 id: a.id.clone()
                 name: a.name.clone()
@@ -389,6 +418,8 @@ pub fn find_agent_preset(id: str) -> Option<AgentPreset> {
                 install_cmd: a.install_cmd.clone()
                 docs_url: a.docs_url.clone()
                 summary: a.summary.clone()
+                models: move models
+                efforts: move efforts
             })
         }
     }

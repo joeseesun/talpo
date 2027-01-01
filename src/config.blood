@@ -21,9 +21,8 @@ pub struct AppConfig {
     pub paste_mode: str = "auto"
     pub hotkey_trigger: str = "right_option"
     pub translate_hotkey: str = "opt_shift_space"
-    pub hold_preset_ms: u64 = 800
+    pub hold_preset_ms: u64 = 350
     pub quick_button: str = "side"
-    pub force_touch_enabled: bool = true
     pub flick_enabled: bool = true
     pub filler_scrub: bool = true
     pub app_aware: bool = true
@@ -40,7 +39,7 @@ pub struct AppConfig {
 
     // Model & Local CLI Agents
     pub default_provider: str = "deepseek"
-    pub default_model: str = "deepseek-chat"
+    pub default_model: str = "deepseek-flash"
     pub cli_max_concurrency: u64 = 3
     pub providers: Vec<SavedProvider> = []
 
@@ -48,6 +47,9 @@ pub struct AppConfig {
     pub asr_mode: str = "local"
     pub asr_provider: str = "local"
     pub asr_model: str = "sensevoice-small"
+    pub local_asr_id: str = "sensevoice-builtin"
+    pub local_asr_path: str = ""
+    pub local_asr_engine: str = "sensevoice-onnx"
     pub asr_workspace: str = ""
     pub asr_terms: str = "Voco, DeepSeek, Figma, GitHub, Codex, ChatGPT, UI, API, 飞书, 语音转文字"
     pub asr_proofread: bool = false
@@ -156,6 +158,20 @@ pub fn effective_provider_model(cfg: AppConfig, id: str) -> str {
     }
 }
 
+pub fn effective_agent_model(cfg: AppConfig, id: str) -> str {
+    if get_saved_provider(cfg, id) is .Some(sp) {
+        return sp.model.trim().clone()
+    }
+    ""
+}
+
+pub fn effective_agent_effort(cfg: AppConfig, id: str) -> str {
+    if get_saved_provider(cfg, id) is .Some(sp) {
+        return sp.effort.trim().clone()
+    }
+    ""
+}
+
 pub fn effective_provider_protocol(cfg: AppConfig, id: str) -> str {
     if get_saved_provider(cfg, id) is .Some(sp) {
         if !sp.protocol.trim().is_empty() {
@@ -190,7 +206,7 @@ pub fn clamp_concurrency(n: u64) -> u64 {
 
 pub fn apply_deepseek_everywhere(mut cfg: AppConfig) {
     cfg.default_provider = "deepseek"
-    cfg.default_model = "deepseek-chat"
+    cfg.default_model = "deepseek-flash"
     cfg.asr_mode = "cloud"
     cfg.asr_provider = "deepseek"
     cfg.asr_model = "asr"
@@ -234,7 +250,7 @@ test "comic icon unlocks after three dictations" {
 }
 
 test "legacy config json decodes with defaults for new fields" {
-    let legacy = "{\"enabled\":true,\"dictation_lang\":\"en\",\"paste_mode\":\"auto\",\"hotkey_trigger\":\"right_option\",\"hold_preset_ms\":800,\"quick_button\":\"side\",\"flick_enabled\":true,\"launch_at_login\":false,\"haptics_enabled\":true,\"proxy\":\"\",\"active_icon\":\"default\",\"comic_unlocked\":false,\"dictation_count\":2,\"default_provider\":\"anthropic\",\"default_model\":\"claude-sonnet-4-5\",\"cli_max_concurrency\":3,\"providers\":[],\"asr_mode\":\"cloud\",\"asr_provider\":\"deepseek\",\"asr_model\":\"asr\",\"asr_workspace\":\"\",\"asr_terms\":\"Voco\",\"asr_proofread\":false,\"asr_proofread_provider\":\"deepseek\",\"tts_engine\":\"deepseek\",\"tts_voice\":\"stella\",\"tts_model\":\"\",\"tts_base_url\":\"\",\"tts_rate\":1.0}"
+    let legacy = "{\"enabled\":true,\"force_touch_enabled\":true,\"dictation_lang\":\"en\",\"paste_mode\":\"auto\",\"hotkey_trigger\":\"right_option\",\"hold_preset_ms\":350,\"quick_button\":\"side\",\"flick_enabled\":true,\"launch_at_login\":false,\"haptics_enabled\":true,\"proxy\":\"\",\"active_icon\":\"default\",\"comic_unlocked\":false,\"dictation_count\":2,\"default_provider\":\"anthropic\",\"default_model\":\"claude-sonnet-5-5\",\"cli_max_concurrency\":3,\"providers\":[],\"asr_mode\":\"cloud\",\"asr_provider\":\"deepseek\",\"asr_model\":\"asr\",\"asr_workspace\":\"\",\"asr_terms\":\"Voco\",\"asr_proofread\":false,\"asr_proofread_provider\":\"deepseek\",\"tts_engine\":\"deepseek\",\"tts_voice\":\"stella\",\"tts_model\":\"\",\"tts_base_url\":\"\",\"tts_rate\":1.0}"
     let decoded = decode_json(legacy)
     assert(decoded.dictation_lang == "en")
     assert(decoded.default_provider == "anthropic")
@@ -244,7 +260,7 @@ test "legacy config json decodes with defaults for new fields" {
     assert(decoded.sound_enabled)
     assert(!decoded.mute_during_record)
     assert(decoded.theme == "light")
-    assert(decoded.force_touch_enabled)
     assert(decoded.filler_scrub)
     assert(decoded.app_aware)
+    assert(decoded.local_asr_id == "sensevoice-builtin")
 }

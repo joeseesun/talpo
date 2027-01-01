@@ -51,26 +51,29 @@ fn author_url(idx: u64) -> str {
 
 fn sync_native(s: AppState) needs { voco.bridge.VocoMac } {
     let auto_p = if s.cfg.paste_mode == "auto" { 1i32 } else { 0i32 }
-    let force_t = if s.cfg.force_touch_enabled { 1i32 } else { 0i32 }
     let flick = if s.cfg.flick_enabled { 1i32 } else { 0i32 }
     let haptics = if s.cfg.haptics_enabled { 1i32 } else { 0i32 }
     let sound = if s.cfg.sound_enabled { 1i32 } else { 0i32 }
     let mute_rec = if s.cfg.mute_during_record { 1i32 } else { 0i32 }
     let enabled = if s.cfg.enabled { 1i32 } else { 0i32 }
-    let cloud_ready = if s.cfg.asr_mode == "cloud" {
+    let asr_mode = if s.cfg.asr_mode == "cloud" {
         let pid = s.cfg.asr_provider
         let needs_k = match voco.presets.find_asr_preset(pid) {
             .Some(p) => p.needs_key
             .None => true
         }
-        if !needs_k { true }
-        else if voco.bridge.kc_has("asr.${pid}") { true }
-        else if pid == "deepseek" && voco.bridge.kc_has("llm.deepseek") { true }
-        else { false }
+        let ok = if !needs_k { true }
+            else if voco.bridge.kc_has("asr.${pid}") { true }
+            else if pid == "deepseek" && voco.bridge.kc_has("llm.deepseek") { true }
+            else { false }
+        if ok { 2i32 } else { 0i32 }
+    } else if s.cfg.local_asr_id == "apple" {
+        1i32
+    } else if s.cfg.local_asr_id == "sensevoice-builtin" || s.cfg.local_asr_path.is_empty() {
+        0i32
     } else {
-        false
+        2i32
     }
-    let cloud = if cloud_ready { 1i32 } else { 0i32 }
     let lang = s.cfg.dictation_lang.clone()
     let terms = s.cfg.asr_terms.clone()
     let proxy = s.cfg.proxy.clone()
@@ -83,7 +86,7 @@ fn sync_native(s: AppState) needs { voco.bridge.VocoMac } {
                     translate_hotkey_int(s.cfg.translate_hotkey),
                     s.cfg.hold_preset_ms.to_i32(),
                     quick_btn_int(s.cfg.quick_button),
-                    force_t, flick, haptics, sound, mute_rec, cloud, tc, pc
+                    flick, haptics, sound, mute_rec, asr_mode, tc, pc
                 )
             }
         }
@@ -117,7 +120,7 @@ fn load_llm_draft(mut s: AppState, idx: u64) needs { voco.bridge.VocoMac } {
     s.edit_llm_model = voco.config.effective_provider_model(s.cfg, p.id)
     s.edit_llm_protocol = voco.config.effective_provider_protocol(s.cfg, p.id)
     s.edit_llm_key = ""
-    s.llm_has_key = voco.bridge.kc_has("llm.${p.id}")
+    s.llm_has_key = voco.bridge.kc_has("llm.${p.id}") || (p.id == "deepseek" && voco.bridge.kc_has("asr.deepseek"))
     s.llm_status = ""
 }
 
@@ -190,7 +193,9 @@ fn run_llm_call(mut s: AppState, action: voco.services.AiAction, transcript: str
         let sys = voco.services.system_prompt_with_context(action, app_ctx)
         let usr = voco.services.user_prompt_for(action, transcript, selection)
         let prompt = "${sys}\n\n${usr}"
-        return voco.agents.run_agent_prompt(ag_path, pid, s.cfg.default_model, prompt)
+        let ag_model = voco.config.effective_agent_model(s.cfg, pid)
+        let ag_effort = voco.config.effective_agent_effort(s.cfg, pid)
+        return voco.agents.run_agent_prompt(ag_path, pid, ag_model, ag_effort, prompt)
     }
     let proto = voco.config.effective_provider_protocol(s.cfg, pid)
     let base = voco.config.effective_provider_base_url(s.cfg, pid)
@@ -388,38 +393,58 @@ fn handle_native_events(mut s: AppState) needs { voco.bridge.VocoMac, std.sys.En
             let wav_buf: Vec<u8> = Vec.filled(4_000_000, 0)
             let wav_len = 0i32
             voco.bridge.VocoMac.get_last_wav(wav_buf.view_of(), 4_000_000, mut wav_len)
-            let pid = s.cfg.asr_provider
-            let (base, proto, preset_model) = match voco.presets.find_asr_preset(pid) {
-                .Some(p) => (p.base_url.clone(), p.protocol.clone(), p.model.clone())
-                .None => ("", "openai", "")
-            }
-            let model = if !s.cfg.asr_model.is_empty() { s.cfg.asr_model.clone() } else { preset_model }
-            let key = voco.bridge.kc_get("asr.${pid}")
-            let eff_key = if !key.is_empty() { key }
-                else if pid == "deepseek" { resolve_llm_key("deepseek") } else { "" }
-            if wav_len > 44 && !base.is_empty() {
-                let url = match voco.services.asr_endpoint(base, proto) {
-                    .Ok(u) => u
-                    .Err(_) => ""
+            if s.cfg.asr_mode != "cloud" && !s.cfg.local_asr_path.is_empty() && wav_len > 44 {
+                let runner = ""
+                for i in 0..s.local_asr_models.len() {
+                    if s.local_asr_models[i].id == s.cfg.local_asr_id {
+                        runner = s.local_asr_models[i].runner_path.clone()
+                        break
+                    }
                 }
-                if !url.is_empty() {
-                    let auth = if !eff_key.is_empty() { "Bearer ${eff_key}" } else { "" }
-                    let wav_slice: Vec<u8> = Vec.with_capacity<u8>(wav_len.to_u64())
-                    for i in 0..wav_len.to_u64() { wav_slice.push(wav_buf[i]) }
-                    let (status, body) = voco.bridge.http_upload_wav(url, auth, model, wav_slice.view_of(), 15)
-                    match voco.services.parse_asr_reply(status, body) {
-                        .Ok(txt) => voco.bridge.with_cstr(txt) { tc => voco.bridge.VocoMac.complete_cloud_asr(tc, c"") }
-                        .Err(err) => {
-                            voco.bridge.with_cstr(fallback_txt) { fc =>
-                                voco.bridge.with_cstr(err) { ec => voco.bridge.VocoMac.complete_cloud_asr(fc, ec) }
-                            }
+                let wav_slice: Vec<u8> = Vec.with_capacity<u8>(wav_len.to_u64())
+                for i in 0..wav_len.to_u64() { wav_slice.push(wav_buf[i]) }
+                match voco.local_asr.transcribe_local_external(s.cfg.local_asr_engine, s.cfg.local_asr_path, runner, wav_slice.view_of(), s.cfg.dictation_lang, s.cfg.asr_terms) {
+                    .Ok(txt) => voco.bridge.with_cstr(txt) { tc => voco.bridge.VocoMac.complete_cloud_asr(tc, c"") }
+                    .Err(err) => {
+                        voco.bridge.with_cstr(fallback_txt) { fc =>
+                            voco.bridge.with_cstr(err) { ec => voco.bridge.VocoMac.complete_cloud_asr(fc, ec) }
                         }
                     }
-                } else {
-                    voco.bridge.with_cstr(fallback_txt) { fc => voco.bridge.VocoMac.complete_cloud_asr(fc, c"云端地址无效") }
                 }
             } else {
-                voco.bridge.with_cstr(fallback_txt) { fc => voco.bridge.VocoMac.complete_cloud_asr(fc, c"") }
+                let pid = s.cfg.asr_provider
+                let (base, proto, preset_model) = match voco.presets.find_asr_preset(pid) {
+                    .Some(p) => (p.base_url.clone(), p.protocol.clone(), p.model.clone())
+                    .None => ("", "openai", "")
+                }
+                let model = if !s.cfg.asr_model.is_empty() { s.cfg.asr_model.clone() } else { preset_model }
+                let key = voco.bridge.kc_get("asr.${pid}")
+                let eff_key = if !key.is_empty() { key }
+                    else if pid == "deepseek" { resolve_llm_key("deepseek") } else { "" }
+                if wav_len > 44 && !base.is_empty() {
+                    let url = match voco.services.asr_endpoint(base, proto) {
+                        .Ok(u) => u
+                        .Err(_) => ""
+                    }
+                    if !url.is_empty() {
+                        let auth = if !eff_key.is_empty() { "Bearer ${eff_key}" } else { "" }
+                        let wav_slice: Vec<u8> = Vec.with_capacity<u8>(wav_len.to_u64())
+                        for i in 0..wav_len.to_u64() { wav_slice.push(wav_buf[i]) }
+                        let (status, body) = voco.bridge.http_upload_wav(url, auth, model, wav_slice.view_of(), 15)
+                        match voco.services.parse_asr_reply(status, body) {
+                            .Ok(txt) => voco.bridge.with_cstr(txt) { tc => voco.bridge.VocoMac.complete_cloud_asr(tc, c"") }
+                            .Err(err) => {
+                                voco.bridge.with_cstr(fallback_txt) { fc =>
+                                    voco.bridge.with_cstr(err) { ec => voco.bridge.VocoMac.complete_cloud_asr(fc, ec) }
+                                }
+                            }
+                        }
+                    } else {
+                        voco.bridge.with_cstr(fallback_txt) { fc => voco.bridge.VocoMac.complete_cloud_asr(fc, c"云端地址无效") }
+                    }
+                } else {
+                    voco.bridge.with_cstr(fallback_txt) { fc => voco.bridge.VocoMac.complete_cloud_asr(fc, c"") }
+                }
             }
         }
     }
@@ -448,6 +473,9 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.basic_status = ""
             if t is .Models && s.agents.is_empty() {
                 s.agents = voco.agents.scan_agents(s.cfg)
+            }
+            if t is .Voice && s.local_asr_models.is_empty() {
+                s.local_asr_models = voco.local_asr.scan_local_asr_models(s.res_dir, s.sv_ready)
             }
         }
         .SelectVoiceSub(t) => {
@@ -592,11 +620,6 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             let _ = voco.config.save(s.cfg)
             sync_native(s)
         }
-        .ToggleForceTouch => {
-            s.cfg.force_touch_enabled = !s.cfg.force_touch_enabled
-            let _ = voco.config.save(s.cfg)
-            sync_native(s)
-        }
         .ToggleFlick => {
             s.cfg.flick_enabled = !s.cfg.flick_enabled
             let _ = voco.config.save(s.cfg)
@@ -676,7 +699,7 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 s.llm_status = "✓ 已切换全局为 DeepSeek"
             } else {
                 s.cfg.default_provider = "deepseek"
-                s.cfg.default_model = "deepseek-chat"
+                s.cfg.default_model = "deepseek-flash"
                 s.cfg.asr_mode = "local"
                 let _ = voco.config.save(s.cfg)
                 sync_native(s)
@@ -717,8 +740,10 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .TestAgent(i) => {
             if i < s.agents.len() {
                 let ag = s.agents[i]
+                let mdl = voco.config.effective_agent_model(s.cfg, ag.id)
+                let eff = voco.config.effective_agent_effort(s.cfg, ag.id)
                 s.agent_status_idx = i
-                match voco.agents.run_agent_prompt(ag.path, ag.id, "", "Reply OK only.") {
+                match voco.agents.run_agent_prompt(ag.path, ag.id, mdl, eff, "Reply OK only.") {
                     .Ok(_) => s.agent_status = "✓ 连接正常"
                     .Err(e) => s.agent_status = e
                 }
@@ -726,11 +751,77 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .SetAgentDefault(i) => {
             if i < s.agents.len() {
-                s.cfg.default_provider = s.agents[i].id.clone()
-                s.cfg.default_model = ""
+                let ag_id = s.agents[i].id.clone()
+                s.cfg.default_provider = ag_id.clone()
+                s.cfg.default_model = voco.config.effective_agent_model(s.cfg, ag_id)
                 let _ = voco.config.save(s.cfg)
                 s.agent_status_idx = i
                 s.agent_status = "✓ 已设为默认"
+            }
+        }
+        .ToggleAgentEditor(i) => {
+            if s.expanded_agent_idx == i {
+                s.expanded_agent_idx = 999
+            } else if i < s.agents.len() {
+                s.expanded_agent_idx = i
+                s.edit_agent_model = voco.config.effective_agent_model(s.cfg, s.agents[i].id)
+            }
+        }
+        .SelectAgentModel(i, mdl) => {
+            if i < s.agents.len() {
+                let ag_id = s.agents[i].id.clone()
+                let prev_path = if voco.config.get_saved_provider(s.cfg, ag_id) is .Some(sp) { sp.cli_path.clone() } else { "" }
+                let prev_eff = voco.config.effective_agent_effort(s.cfg, ag_id)
+                let clean = mdl.trim().clone()
+                voco.config.upsert_provider(mut s.cfg, voco.config.SavedProvider {
+                    id: ag_id.clone()
+                    protocol: "cli"
+                    base_url: ""
+                    model: clean.clone()
+                    cli_path: prev_path
+                    effort: prev_eff
+                })
+                if s.cfg.default_provider == ag_id { s.cfg.default_model = clean.clone() }
+                s.edit_agent_model = clean
+                let _ = voco.config.save(s.cfg)
+                s.agent_status_idx = i
+                s.agent_status = "✓ 已更新模型"
+            }
+        }
+        .SaveAgentCustomModel(i) => {
+            if i < s.agents.len() {
+                let ag_id = s.agents[i].id.clone()
+                let prev_path = if voco.config.get_saved_provider(s.cfg, ag_id) is .Some(sp) { sp.cli_path.clone() } else { "" }
+                let prev_eff = voco.config.effective_agent_effort(s.cfg, ag_id)
+                let clean = s.edit_agent_model.trim().clone()
+                voco.config.upsert_provider(mut s.cfg, voco.config.SavedProvider {
+                    id: ag_id.clone()
+                    protocol: "cli"
+                    base_url: ""
+                    model: clean.clone()
+                    cli_path: prev_path
+                    effort: prev_eff
+                })
+                if s.cfg.default_provider == ag_id { s.cfg.default_model = clean }
+                let _ = voco.config.save(s.cfg)
+                s.agent_status_idx = i
+                s.agent_status = "✓ 已保存自定义模型"
+            }
+        }
+        .SelectAgentEffort(i, eff) => {
+            if i < s.agents.len() {
+                let ag_id = s.agents[i].id.clone()
+                let prev_path = if voco.config.get_saved_provider(s.cfg, ag_id) is .Some(sp) { sp.cli_path.clone() } else { "" }
+                let prev_mdl = voco.config.effective_agent_model(s.cfg, ag_id)
+                voco.config.upsert_provider(mut s.cfg, voco.config.SavedProvider {
+                    id: ag_id
+                    protocol: "cli"
+                    base_url: ""
+                    model: prev_mdl
+                    cli_path: prev_path
+                    effort: eff.trim().clone()
+                })
+                let _ = voco.config.save(s.cfg)
             }
         }
         .CopyAgentInstall(i) => {
@@ -741,7 +832,89 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 s.copied_install_ticks = 12
             }
         }
-        .SelectLlmProvider(i) => load_llm_draft(mut s, i)
+        .OpenProviderGallery => {
+            s.provider_view_mode = 1
+            s.llm_status = ""
+            s.fetch_models_status = ""
+        }
+        .EditProvider(i) => {
+            load_llm_draft(mut s, i)
+            s.provider_view_mode = 2
+            s.fetch_models_status = ""
+            s.edit_model_search = ""
+        }
+        .CloseProviderEditor => {
+            s.provider_view_mode = 0
+            s.llm_status = ""
+            s.fetch_models_status = ""
+        }
+        .PasteLlmKey => {
+            let clip = voco.bridge.clipboard_get().trim().clone()
+            if !clip.is_empty() { s.edit_llm_key = clip }
+        }
+        .PasteAsrKey => {
+            let clip = voco.bridge.clipboard_get().trim().clone()
+            if !clip.is_empty() { s.edit_asr_key = clip }
+        }
+        .FetchProviderModels => {
+            let provs = voco.presets.llm_presets()
+            let cur = provs[s.selected_llm_idx]
+            match voco.services.models_endpoint(s.edit_llm_base, s.edit_llm_protocol) {
+                .Err(e) => s.fetch_models_status = e
+                .Ok(url) => {
+                    let typed_k = s.edit_llm_key.trim().clone()
+                    let key = if !typed_k.is_empty() { typed_k } else { resolve_llm_key(cur.id) }
+                    let headers = if s.edit_llm_protocol == "anthropic" {
+                        if !key.is_empty() { "Accept: application/json\nx-api-key: ${key}\nanthropic-version: 2023-06-01" }
+                        else { "Accept: application/json\nanthropic-version: 2023-06-01" }
+                    } else if !key.is_empty() {
+                        "Accept: application/json\nAuthorization: Bearer ${key}"
+                    } else {
+                        "Accept: application/json"
+                    }
+                    let (status, body) = voco.bridge.http_get(url, headers, 15)
+                    let is_gem = cur.id == "google-gemini" || s.edit_llm_base.contains("generativelanguage.googleapis.com")
+                    match voco.services.parse_models_catalog(status, body, is_gem) {
+                        .Ok(list) => {
+                            let cnt = list.len()
+                            s.fetched_models = move list
+                            s.fetched_provider_id = cur.id.clone()
+                            s.edit_model_search = ""
+                            s.fetch_models_status = if cnt > 0 { "✓ 已拉取 ${cnt} 个模型" } else { "接口已连通，未返回模型列表" }
+                        }
+                        .Err(e) => s.fetch_models_status = e
+                    }
+                }
+            }
+        }
+        .PickFetchedModel(j) => {
+            if j < s.fetched_models.len() {
+                s.edit_llm_model = s.fetched_models[j].clone()
+            }
+        }
+        .ScanLocalAsr => {
+            s.local_asr_models = voco.local_asr.scan_local_asr_models(s.res_dir, s.sv_ready)
+            s.local_asr_status = "✓ 已扫描到 ${s.local_asr_models.len()} 个本机模型"
+        }
+        .SelectLocalAsr(i) => {
+            if i < s.local_asr_models.len() {
+                let m = s.local_asr_models[i]
+                if m.ready {
+                    s.cfg.asr_mode = "local"
+                    s.cfg.local_asr_id = m.id.clone()
+                    s.cfg.local_asr_path = m.path.clone()
+                    s.cfg.local_asr_engine = m.engine.clone()
+                    s.cfg.asr_model = m.name.clone()
+                    let _ = voco.config.save(s.cfg)
+                    sync_native(s)
+                    s.local_asr_status = "✓ 已切换为 ${m.name}"
+                }
+            }
+        }
+        .SelectLlmProvider(i) => {
+            load_llm_draft(mut s, i)
+            s.fetch_models_status = ""
+        }
         .SetCustomProtocol(is_ant) => s.edit_llm_protocol = if is_ant { "anthropic" } else { "openai" }
         .PickLlmPresetModel(j) => {
             let provs = voco.presets.llm_presets()
@@ -923,6 +1096,8 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 .LlmBaseUrl => s.edit_llm_base = move value
                 .LlmModel => s.edit_llm_model = move value
                 .LlmKey => s.edit_llm_key = move value
+                .ModelCatalogSearch => s.edit_model_search = move value
+                .AgentCustomModel => s.edit_agent_model = move value
                 .AsrWorkspace => s.edit_asr_ws = move value
                 .AsrModel => s.edit_asr_model = move value
                 .AsrTerms => s.edit_asr_terms = move value
@@ -966,6 +1141,50 @@ fn initial_tab_from_args() -> AppTab needs { std.sys.Env } {
     .Dictate
 }
 
+fn initial_model_tab_from_args(def: ModelSubTab) -> ModelSubTab needs { std.sys.Env } {
+    let args = std.os.args()
+    for i in 0..args.len() {
+        match args[i] {
+            "--model-tab=agents" => return .Agents
+            "--model-tab=api" => return .Api
+            _ => ()
+        }
+    }
+    def
+}
+
+fn initial_provider_view_from_args() -> u64 needs { std.sys.Env } {
+    let args = std.os.args()
+    for i in 0..args.len() {
+        match args[i] {
+            "--provider-view=gallery" => return 1
+            "--provider-view=editor" => return 2
+            _ => ()
+        }
+    }
+    0
+}
+
+fn initial_asr_mode_from_args(def: str) -> str needs { std.sys.Env } {
+    let args = std.os.args()
+    for i in 0..args.len() {
+        match args[i] {
+            "--asr-mode=local" => return "local"
+            "--asr-mode=cloud" => return "cloud"
+            _ => ()
+        }
+    }
+    def.clone()
+}
+
+fn initial_expand_agent_from_args() -> u64 needs { std.sys.Env } {
+    let args = std.os.args()
+    for i in 0..args.len() {
+        if args[i] == "--expand-agent=0" { return 0 }
+    }
+    999
+}
+
 fn initial_theme_from_args(default_theme: str) -> str needs { std.sys.Env } {
     let args = std.os.args()
     for i in 0..args.len() {
@@ -983,6 +1202,7 @@ pub fn main() -> u8 {
         let cfg = voco.config.load()
         let eff_theme = initial_theme_from_args(cfg.theme)
         cfg.theme = eff_theme.clone()
+        cfg.asr_mode = initial_asr_mode_from_args(cfg.asr_mode)
         let init_dark = eff_theme == "dark"
         let mode = ui.SurfaceMode.Standard { min_w_pt: 480.0, min_h_pt: 560.0 }
         let sh = if init_dark {
@@ -1002,10 +1222,15 @@ pub fn main() -> u8 {
         }
 
         let start_tab = initial_tab_from_args()
-        let start_model_tab = if cfg.default_provider.starts_with("cli-") { ModelSubTab.Agents } else { ModelSubTab.Api }
+        let def_model_tab = if cfg.default_provider.starts_with("cli-") { ModelSubTab.Agents } else { ModelSubTab.Api }
+        let start_model_tab = initial_model_tab_from_args(def_model_tab)
+        let start_pv = initial_provider_view_from_args()
+        let start_exp_ag = initial_expand_agent_from_args()
         let state = AppState {
             tab: start_tab
             model_tab: start_model_tab
+            provider_view_mode: start_pv
+            expanded_agent_idx: start_exp_ag
             cfg: move cfg
             imgs
             res_dir: move res_dir
@@ -1049,6 +1274,7 @@ pub fn main() -> u8 {
         if state.tab is .Models || state.cfg.default_provider.starts_with("cli-") {
             state.agents = voco.agents.scan_agents(state.cfg)
         }
+        state.local_asr_models = voco.local_asr.scan_local_asr_models(state.res_dir, state.sv_ready)
 
         let scene = ui.Scene.new<Msg>(520.0, 700.0)
         ui.dispatch_with(mut scene, mut state, .Tick, voco.ui_views.draw, |mut s, move m, move cmds| {

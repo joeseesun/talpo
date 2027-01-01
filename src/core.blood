@@ -1,7 +1,7 @@
 namespace voco.core
 
-pub const HOLD_DEFAULT_SEC: f64 = 1.5
-pub const HOLD_RING_DELAY_SEC: f64 = 0.18
+pub const HOLD_DEFAULT_SEC: f64 = 0.35
+pub const HOLD_RING_DELAY_SEC: f64 = 0.10
 pub const HOLD_JITTER_PT: f64 = 9.0
 
 pub const FLICK_ENTER_PT: f64 = 52.0
