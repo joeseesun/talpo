@@ -13,7 +13,7 @@ pub const HOTKEY_MAX_TAP_SEC: f64 = 0.28
 pub const COMBO_HOLD_THRESHOLD_SEC: f64 = 0.35
 
 pub const PASTE_CLICK_TOLERANCE_PT: f64 = 6.0
-pub const HISTORY_MAX_ENTRIES: u64 = 10
+pub const HISTORY_MAX_ENTRIES: u64 = 50
 
 @derive(Copy, Eq, Show)
 pub enum DictationPhase {
@@ -487,13 +487,22 @@ fn is_ascii_ident(b: u8) -> bool {
 fn to_ascii_lower(s: str) -> str {
     let lower = "abcdefghijklmnopqrstuvwxyz"
     let out = ""
-    for i in 0..s.len() {
+    let i = 0u64
+    let n = s.len()
+    while (i < n) {
         let b = s.byte(i)
         if b >= 'A' && b <= 'Z' {
             let idx = (b - 'A').to_u64()
             out.push(lower[idx..idx + 1])
+            i += 1
         } else {
-            out.push(s[i..i + 1])
+            let step = if (b & 0x80) == 0 { 1u64 }
+                else if (b & 0xE0) == 0xC0 { 2u64 }
+                else if (b & 0xF0) == 0xE0 { 3u64 }
+                else { 4u64 }
+            let end = if i + step <= n { i + step } else { n }
+            out.push(s[i..end])
+            i = end
         }
     }
     out
@@ -579,6 +588,89 @@ pub fn apply_local_spelling(text: str, terms: Vec<str>) -> str {
     out
 }
 
+/// Zero-latency local filler word scrubber for Chinese & English dictation.
+/// Preserves meaning conservatively; returns trimmed input if scrubbing would empty it.
+pub fn scrub_fillers(input: str) -> str {
+    let orig = input.trim().clone()
+    if orig.is_empty() { return orig }
+    let s = orig.clone()
+    // Repeated leading fillers
+    let lead_zh: Vec<str> = [
+        "嗯，", "嗯,", "嗯 ", "呃，", "呃,", "呃 ", "啊，", "啊,", "那个，", "那个,", "就是说，", "就是说,", "然后那个，", "然后那个,", "然后那个"
+    ]
+    for _ in 0..4u64 {
+        let changed = false
+        for i in 0..lead_zh.len() {
+            let p = lead_zh[i]
+            if s.starts_with(p) {
+                s = s[p.len()..s.len()].trim().clone()
+                changed = true
+            }
+        }
+        let low = to_ascii_lower(s)
+        if low.starts_with("um, ") || low.starts_with("uh, ") {
+            s = s[4..s.len()].trim().clone()
+            changed = true
+        } else if low.starts_with("um ") || low.starts_with("uh ") {
+            s = s[3..s.len()].trim().clone()
+            changed = true
+        }
+        if !changed { break }
+    }
+    // Standalone mid-sentence fillers bounded by commas/spaces
+    s = s.replace("，嗯，", "，").replace("，呃，", "，").replace("，那个，", "，").replace("，就是说，", "，")
+    s = s.replace("。嗯，", "。").replace("。呃，", "。").replace("。那个，", "。")
+    s = s.replace(", um, ", ", ").replace(", uh, ", ", ").replace(", Um, ", ", ").replace(", Uh, ", ", ")
+    // Collapse duplicate punctuation
+    while (s.contains("，，")) { s = s.replace("，，", "，") }
+    while (s.contains("。。")) { s = s.replace("。。", "。") }
+    let final_s = s.trim().clone()
+    if final_s.is_empty() { orig } else { final_s }
+}
+
+/// Categorizes frontmost macOS bundle IDs into "code", "chat", or "writing".
+pub fn app_context_category(bundle_id: str) -> str {
+    let low = to_ascii_lower(bundle_id)
+    if low.contains("vscode") || low.contains("cursor") || low.contains("xcode") ||
+       low.contains("terminal") || low.contains("iterm") || low.contains("warp") ||
+       low.contains("ghostty") || low.contains("zed") || low.contains("jetbrains") ||
+       low.contains("intellij") || low.contains("pycharm") || low.contains("antigravity") ||
+       low.contains("alacritty") || low.contains("kitty") || low.contains("wezterm") {
+        return "code"
+    }
+    if low.contains("xinwechat") || low.contains("wechat") || low.contains("feishu") ||
+       low.contains("lark") || low.contains("slack") || low.contains("discord") ||
+       low.contains("telegram") || low.contains("mobilesms") || low.contains("whatsapp") ||
+       low.contains("dingtalk") || low.contains("qq") {
+        return "chat"
+    }
+    "writing"
+}
+
+/// For instant-messaging apps, removes a single trailing Chinese period on short one-sentence messages.
+pub fn apply_chat_polish(text: str) -> str {
+    let t = text.trim().clone()
+    if t.ends_with("。") && !t.contains("\n") && t.len() >= 6 && t.len() <= 120 {
+        let head = t[0..t.len() - 3]
+        if !head.contains("。") {
+            return head.trim().clone()
+        }
+    }
+    t
+}
+
+/// Case-insensitive substring filter returning matching history indices.
+pub fn filter_history(entries: Vec<str>, query: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let q = to_ascii_lower(query.trim())
+    for i in 0..entries.len() {
+        if q.is_empty() || to_ascii_lower(entries[i]).contains(q) {
+            out.push(i)
+        }
+    }
+    move out
+}
+
 test "hold timer and jitter reset" {
     let h = Hold {}
     h.down(100.0, 100.0, 1.0, 1.5)
@@ -631,16 +723,29 @@ test "transcript overlap merge and cjk punctuation" {
     assert(tr.text() == "你好，世界！")
 }
 
-test "history dedupes and caps at 10" {
+test "history dedupes and caps at 50" {
     let h = TranscriptHistory {}
-    for i in 0..12u64 {
+    for i in 0..55u64 {
         h.save("条目 ${i}")
     }
-    assert(h.entries.len() == 10)
-    assert(h.entries[0] == "条目 11")
-    h.save("条目 5")
-    assert(h.entries[0] == "条目 5")
-    assert(h.entries.len() == 10)
+    assert(h.entries.len() == 50)
+    assert(h.entries[0] == "条目 54")
+    h.save("条目 20")
+    assert(h.entries[0] == "条目 20")
+    assert(h.entries.len() == 50)
+    let hits = filter_history(h.entries, "条目 5")
+    assert(hits.len() >= 6)
+}
+
+test "filler scrubbing and app context formatting" {
+    assert(scrub_fillers("嗯，那个，今天我们开会，呃，讨论一下") == "今天我们开会，讨论一下")
+    assert(scrub_fillers("Um, let's ship this, uh, today.") == "let's ship this, today.")
+    assert(scrub_fillers("嗯") == "嗯")
+    assert(app_context_category("com.microsoft.VSCode") == "code")
+    assert(app_context_category("com.tencent.xinWeChat") == "chat")
+    assert(app_context_category("md.obsidian") == "writing")
+    assert(apply_chat_polish("马上到楼下。") == "马上到楼下")
+    assert(apply_chat_polish("第一句。第二句。") == "第一句。第二句。")
 }
 
 test "vocabulary parsing and latin spelling" {

@@ -16,8 +16,15 @@ pub enum VoiceSubTab {
 }
 
 @derive(Copy, Eq)
+pub enum ModelSubTab {
+    Agents
+    Api
+}
+
+@derive(Copy, Eq)
 pub enum FieldId {
     Proxy
+    HistorySearch
     LlmBaseUrl
     LlmModel
     LlmKey
@@ -34,12 +41,19 @@ pub enum Msg {
     Tick
     SelectTab(AppTab)
     SelectVoiceSub(VoiceSubTab)
+    SelectModelSub(ModelSubTab)
     ToggleEnabled
+    ToggleTheme
+    SetThemeDark(bool)
+    HideWindow
     RequestMic
     RequestAx
     CopyLast
     ClearCopied
     ToggleSpeakLast
+    RetryLastAudio
+    PolishLastText
+    TranslateLastText
     CopyHistoryAt(u64)
     ClearHistory
 
@@ -50,7 +64,10 @@ pub enum Msg {
     SetTranslateHotkey(u64)
     SetHoldMs(u64)
     SetQuickBtn(u64)
+    ToggleForceTouch
     ToggleFlick
+    ToggleFillerScrub
+    ToggleAppAware
     ToggleLaunchLogin
     ToggleHaptics
     ToggleSound
@@ -110,6 +127,7 @@ pub struct VocoImages {
 pub struct AppState {
     pub tab: AppTab = .Dictate
     pub voice_tab: VoiceSubTab = .Asr
+    pub model_tab: ModelSubTab = .Api
     pub cfg: voco.config.AppConfig = voco.config.AppConfig {}
     pub history: voco.core.TranscriptHistory = voco.core.TranscriptHistory {}
     pub agents: Vec<voco.agents.DetectedAgent> = []
@@ -124,6 +142,9 @@ pub struct AppState {
     pub has_ax: bool = false
     pub sv_ready: bool = false
     pub last_text: str = ""
+    pub last_latency_ms: i32 = 0
+    pub last_app_ctx: str = ""
+    pub has_last_audio: bool = false
     pub copied: bool = false
     pub speaking: bool = false
     pub speaking_voice: str = ""
@@ -132,6 +153,7 @@ pub struct AppState {
 
     // Draft fields
     pub edit_proxy: str = ""
+    pub edit_history_search: str = ""
     pub selected_llm_idx: u64 = 0
     pub edit_llm_base: str = ""
     pub edit_llm_model: str = ""
@@ -153,6 +175,7 @@ pub struct AppState {
     pub tts_has_key: bool = false
 
     // Proximity status messages
+    pub dictate_status: str = ""
     pub basic_status: str = ""
     pub agent_status: str = ""
     pub agent_status_idx: u64 = 999

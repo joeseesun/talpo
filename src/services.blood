@@ -135,8 +135,22 @@ pub fn user_prompt_for(action: AiAction, transcript: str, selection: str) -> str
     }
 }
 
-pub fn build_llm_body(protocol: str, model: str, action: AiAction, transcript: str, selection: str) -> str {
-    let sys = json_escape(system_prompt_for(action))
+pub fn system_prompt_with_context(action: AiAction, app_ctx: str) -> str {
+    let base = system_prompt_for(action)
+    if !(action is .Polish || action is .Rewrite) {
+        return base
+    }
+    if app_ctx == "code" {
+        "${base} Context: developer IDE/terminal. Preserve code identifiers, camelCase/snake_case, CLI flags, and keep phrasing concise."
+    } else if app_ctx == "chat" {
+        "${base} Context: instant messaging chat. Keep tone natural and concise."
+    } else {
+        base
+    }
+}
+
+pub fn build_llm_body_ctx(protocol: str, model: str, action: AiAction, transcript: str, selection: str, app_ctx: str) -> str {
+    let sys = json_escape(system_prompt_with_context(action, app_ctx))
     let usr = json_escape(user_prompt_for(action, transcript, selection))
     let mdl = json_escape(model)
     if protocol == "anthropic" {
@@ -144,6 +158,10 @@ pub fn build_llm_body(protocol: str, model: str, action: AiAction, transcript: s
     } else {
         "{\"model\":\"${mdl}\",\"temperature\":0.2,\"messages\":[{\"role\":\"system\",\"content\":\"${sys}\"},{\"role\":\"user\",\"content\":\"${usr}\"}]}"
     }
+}
+
+pub fn build_llm_body(protocol: str, model: str, action: AiAction, transcript: str, selection: str) -> str {
+    build_llm_body_ctx(protocol, model, action, transcript, selection, "")
 }
 
 pub fn parse_openai_reply(status: i32, body: str) -> Result<str, str> {
@@ -261,4 +279,8 @@ test "anti-injection transcript prompt wrapping" {
     assert(pol == "<transcript>\n嗯那个今天开会\n</transcript>")
     let sys = system_prompt_for(.Translate)
     assert(sys.contains("<transcript>"))
+    let code_sys = system_prompt_with_context(.Polish, "code")
+    assert(code_sys.contains("camelCase"))
+    let chat_sys = system_prompt_with_context(.Polish, "chat")
+    assert(chat_sys.contains("instant messaging"))
 }

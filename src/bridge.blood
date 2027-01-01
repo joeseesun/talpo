@@ -16,6 +16,7 @@ pub const EV_TTS_DONE: i32 = 12
 pub const EV_PERMS_CHANGED: i32 = 13
 pub const EV_CLEAR_HISTORY: i32 = 14
 pub const EV_SET_HOTKEY: i32 = 15
+pub const EV_RETRY_LAST: i32 = 16
 
 pub extern service VocoMac {
     fn ping() -> i32 = "voco_mac_ping"
@@ -25,6 +26,7 @@ pub extern service VocoMac {
     fn should_quit() -> i32 = "voco_should_quit"
     fn show_main_window() = "voco_show_main_window"
     fn hide_main_window() = "voco_hide_main_window"
+    fn set_window_theme(is_dark: i32) = "voco_set_window_theme"
     fn install_close_to_hide() = "voco_install_close_to_hide"
     fn sync_config(
         enabled: i32,
@@ -34,6 +36,7 @@ pub extern service VocoMac {
         translate_hotkey: i32,
         hold_ms: i32,
         quick_button: i32,
+        force_touch_enabled: i32,
         flick_enabled: i32,
         haptics_enabled: i32,
         sound_enabled: i32,
@@ -48,6 +51,9 @@ pub extern service VocoMac {
     fn complete_ai(text: std.ffi.CStr, fallback_err: std.ffi.CStr) = "voco_complete_ai"
     fn complete_cloud_asr(text: std.ffi.CStr, fallback_err: std.ffi.CStr) = "voco_complete_cloud_asr"
     fn get_last_wav(@ptr out_buf: [u8], cap: i32, mut out_len: i32) = "voco_get_last_wav"
+    fn has_last_wav() -> i32 = "voco_has_last_wav"
+    fn retry_last_audio() = "voco_retry_last_audio"
+    fn frontmost_bundle_id(@ptr out_buf: [u8], out_cap: i32) -> i32 = "voco_frontmost_bundle_id"
     fn hud_toast(msg: std.ffi.CStr) = "voco_hud_toast"
 
     fn has_mic_permission() -> i32 = "voco_has_mic_permission"

@@ -51,6 +51,7 @@ fn author_url(idx: u64) -> str {
 
 fn sync_native(s: AppState) needs { voco.bridge.VocoMac } {
     let auto_p = if s.cfg.paste_mode == "auto" { 1i32 } else { 0i32 }
+    let force_t = if s.cfg.force_touch_enabled { 1i32 } else { 0i32 }
     let flick = if s.cfg.flick_enabled { 1i32 } else { 0i32 }
     let haptics = if s.cfg.haptics_enabled { 1i32 } else { 0i32 }
     let sound = if s.cfg.sound_enabled { 1i32 } else { 0i32 }
@@ -82,7 +83,7 @@ fn sync_native(s: AppState) needs { voco.bridge.VocoMac } {
                     translate_hotkey_int(s.cfg.translate_hotkey),
                     s.cfg.hold_preset_ms.to_i32(),
                     quick_btn_int(s.cfg.quick_button),
-                    flick, haptics, sound, mute_rec, cloud, tc, pc
+                    force_t, flick, haptics, sound, mute_rec, cloud, tc, pc
                 )
             }
         }
@@ -166,7 +167,14 @@ fn resolve_llm_key(id: str) -> str needs { voco.bridge.VocoMac } {
     ""
 }
 
-fn run_llm_call(mut s: AppState, action: voco.services.AiAction, transcript: str, selection: str) -> Result<str, str> needs { voco.bridge.VocoMac, std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn read_frontmost_app_ctx() -> str needs { voco.bridge.VocoMac } {
+    let b: Vec<u8> = Vec.filled(512, 0)
+    let n = voco.bridge.VocoMac.frontmost_bundle_id(b.view_of(), 512)
+    let bid = if n > 0 { voco.bridge.buf_to_str(b.view_of(), n) } else { "" }
+    voco.core.app_context_category(bid)
+}
+
+fn run_llm_call(mut s: AppState, action: voco.services.AiAction, transcript: str, selection: str, app_ctx: str) -> Result<str, str> needs { voco.bridge.VocoMac, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let pid = s.cfg.default_provider
     if pid.starts_with("cli-") {
         let ag_path = ""
@@ -179,7 +187,7 @@ fn run_llm_call(mut s: AppState, action: voco.services.AiAction, transcript: str
                 if s.agents[i].id == pid { ag_path = s.agents[i].path.clone(); break }
             }
         }
-        let sys = voco.services.system_prompt_for(action)
+        let sys = voco.services.system_prompt_with_context(action, app_ctx)
         let usr = voco.services.user_prompt_for(action, transcript, selection)
         let prompt = "${sys}\n\n${usr}"
         return voco.agents.run_agent_prompt(ag_path, pid, s.cfg.default_model, prompt)
@@ -194,7 +202,7 @@ fn run_llm_call(mut s: AppState, action: voco.services.AiAction, transcript: str
     if needs_k && key.is_empty() {
         return .Err("请先在「模型」中配置密钥")
     }
-    let body = voco.services.build_llm_body(proto, model, action, transcript, selection)
+    let body = voco.services.build_llm_body_ctx(proto, model, action, transcript, selection, app_ctx)
     let headers = if proto == "anthropic" {
         "Content-Type: application/json\nx-api-key: ${key}\nanthropic-version: 2023-06-01"
     } else if !key.is_empty() {
@@ -316,15 +324,31 @@ fn handle_native_events(mut s: AppState) needs { voco.bridge.VocoMac, std.sys.En
             if !s.last_text.is_empty() {
                 speak_with_current_tts(mut s, s.last_text, "__last__")
             }
+        } else if kind == voco.bridge.EV_RETRY_LAST {
+            voco.bridge.VocoMac.retry_last_audio()
         } else if kind == voco.bridge.EV_TRANSCRIPT {
             let len = 0i32
             for i in 0..16_384u64 { if a_buf[i] == 0 { len = i.to_i32(); break } }
+            let blen = 0i32
+            for i in 0..512u64 { if b_buf[i] == 0 { blen = i.to_i32(); break } }
             let text = voco.bridge.buf_to_str(a_buf.view_of(), len)
+            let bid = voco.bridge.buf_to_str(b_buf.view_of(), blen)
+            let app_ctx = voco.core.app_context_category(bid)
+            s.last_app_ctx = app_ctx.clone()
+            s.last_latency_ms = int_v
+            s.has_last_audio = voco.bridge.VocoMac.has_last_wav() != 0
+            s.dictate_status = ""
             if !text.is_empty() {
                 let rules = voco.core.parse_vocab_replacements(s.cfg.asr_terms)
                 let replaced = voco.core.apply_vocab_replacements(text, rules)
                 let terms = voco.core.parse_vocabulary(s.cfg.asr_terms)
-                let fixed = voco.core.apply_local_spelling(replaced, terms)
+                let spelled = voco.core.apply_local_spelling(replaced, terms)
+                let scrubbed = if s.cfg.filler_scrub { voco.core.scrub_fillers(spelled) } else { spelled }
+                let fixed = if s.cfg.app_aware && app_ctx == "chat" {
+                    voco.core.apply_chat_polish(scrubbed)
+                } else {
+                    scrubbed
+                }
                 s.last_text = fixed.clone()
                 s.history.save(fixed)
                 sync_history(s)
@@ -344,7 +368,8 @@ fn handle_native_events(mut s: AppState) needs { voco.bridge.VocoMac, std.sys.En
             let sel = voco.bridge.buf_to_str(b_buf.view_of(), blen)
             let act: voco.services.AiAction = if int_v == 1 { .Polish } else if int_v == 2 { .Translate } else { .Rewrite }
             let from_selection = (act is .Rewrite) || sel == "__selected__"
-            match run_llm_call(mut s, act, tr, if sel == "__selected__" { "" } else { sel }) {
+            let app_ctx = if s.cfg.app_aware { read_frontmost_app_ctx() } else { "" }
+            match run_llm_call(mut s, act, tr, if sel == "__selected__" { "" } else { sel }, app_ctx) {
                 .Ok(out) => voco.bridge.with_cstr(out) { oc => voco.bridge.VocoMac.complete_ai(oc, c"") }
                 .Err(err) => {
                     if from_selection {
@@ -430,10 +455,30 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.asr_status = ""
             s.tts_status = ""
         }
+        .SelectModelSub(sub) => {
+            s.model_tab = sub
+            if sub is .Agents && s.agents.is_empty() {
+                s.agents = voco.agents.scan_agents(s.cfg)
+            }
+        }
         .ToggleEnabled => {
             s.cfg.enabled = !s.cfg.enabled
             let _ = voco.config.save(s.cfg)
             sync_native(s)
+        }
+        .ToggleTheme => {
+            let next_dark = s.cfg.theme != "dark"
+            s.cfg.theme = if next_dark { "dark" } else { "light" }
+            let _ = voco.config.save(s.cfg)
+            voco.bridge.VocoMac.set_window_theme(if next_dark { 1 } else { 0 })
+        }
+        .SetThemeDark(is_dark) => {
+            s.cfg.theme = if is_dark { "dark" } else { "light" }
+            let _ = voco.config.save(s.cfg)
+            voco.bridge.VocoMac.set_window_theme(if is_dark { 1 } else { 0 })
+        }
+        .HideWindow => {
+            voco.bridge.VocoMac.hide_main_window()
         }
         .RequestMic => voco.bridge.VocoMac.request_mic_permission()
         .RequestAx => voco.bridge.VocoMac.request_ax_permission()
@@ -452,6 +497,39 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 s.speaking_voice = ""
             } else if !s.last_text.is_empty() {
                 speak_with_current_tts(mut s, s.last_text, "__last__")
+            }
+        }
+        .RetryLastAudio => {
+            s.dictate_status = "正在重新识别…"
+            voco.bridge.VocoMac.retry_last_audio()
+        }
+        .PolishLastText => {
+            if !s.last_text.is_empty() {
+                let app_ctx = if s.cfg.app_aware { s.last_app_ctx.clone() } else { "" }
+                match run_llm_call(mut s, .Polish, s.last_text, "", app_ctx) {
+                    .Ok(out) => {
+                        s.last_text = out.clone()
+                        s.history.save(out)
+                        sync_history(s)
+                        voco.bridge.with_cstr(s.last_text) { cs => voco.bridge.VocoMac.clipboard_set(cs) }
+                        s.dictate_status = "✓ 已润色并复制"
+                    }
+                    .Err(err) => s.dictate_status = err
+                }
+            }
+        }
+        .TranslateLastText => {
+            if !s.last_text.is_empty() {
+                match run_llm_call(mut s, .Translate, s.last_text, "", "") {
+                    .Ok(out) => {
+                        s.last_text = out.clone()
+                        s.history.save(out)
+                        sync_history(s)
+                        voco.bridge.with_cstr(s.last_text) { cs => voco.bridge.VocoMac.clipboard_set(cs) }
+                        s.dictate_status = "✓ 已翻译并复制"
+                    }
+                    .Err(err) => s.dictate_status = err
+                }
             }
         }
         .CopyHistoryAt(i) => {
@@ -514,10 +592,23 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             let _ = voco.config.save(s.cfg)
             sync_native(s)
         }
+        .ToggleForceTouch => {
+            s.cfg.force_touch_enabled = !s.cfg.force_touch_enabled
+            let _ = voco.config.save(s.cfg)
+            sync_native(s)
+        }
         .ToggleFlick => {
             s.cfg.flick_enabled = !s.cfg.flick_enabled
             let _ = voco.config.save(s.cfg)
             sync_native(s)
+        }
+        .ToggleFillerScrub => {
+            s.cfg.filler_scrub = !s.cfg.filler_scrub
+            let _ = voco.config.save(s.cfg)
+        }
+        .ToggleAppAware => {
+            s.cfg.app_aware = !s.cfg.app_aware
+            let _ = voco.config.save(s.cfg)
         }
         .ToggleLaunchLogin => {
             s.cfg.launch_at_login = !s.cfg.launch_at_login
@@ -711,7 +802,7 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 cli_path: ""
                 effort: ""
             })
-            let res = run_llm_call(mut s, .Ping, "OK", "")
+            let res = run_llm_call(mut s, .Ping, "OK", "", "")
             s.cfg.default_provider = prev_def
             s.cfg.default_model = prev_mdl
             match res {
@@ -828,6 +919,7 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .EditField { field, value } => {
             match field {
                 .Proxy => s.edit_proxy = move value
+                .HistorySearch => s.edit_history_search = move value
                 .LlmBaseUrl => s.edit_llm_base = move value
                 .LlmModel => s.edit_llm_model = move value
                 .LlmKey => s.edit_llm_key = move value
@@ -874,10 +966,30 @@ fn initial_tab_from_args() -> AppTab needs { std.sys.Env } {
     .Dictate
 }
 
+fn initial_theme_from_args(default_theme: str) -> str needs { std.sys.Env } {
+    let args = std.os.args()
+    for i in 0..args.len() {
+        match args[i] {
+            "--theme=dark" => return "dark"
+            "--theme=light" => return "light"
+            _ => ()
+        }
+    }
+    if default_theme == "dark" { "dark" } else { "light" }
+}
+
 pub fn main() -> u8 {
     provide { ui.WindowHost, voco.bridge.VocoMac, std.sys.Host } {
-        let mode = ui.SurfaceMode.Standard { min_w_pt: 440.0, min_h_pt: 540.0 }
-        let sh = ui.Window.open(480.0, 680.0, "Voco", .Dark, mode)
+        let cfg = voco.config.load()
+        let eff_theme = initial_theme_from_args(cfg.theme)
+        cfg.theme = eff_theme.clone()
+        let init_dark = eff_theme == "dark"
+        let mode = ui.SurfaceMode.Standard { min_w_pt: 480.0, min_h_pt: 560.0 }
+        let sh = if init_dark {
+            ui.Window.open(520.0, 700.0, "Voco", .Dark, mode)
+        } else {
+            ui.Window.open(520.0, 700.0, "Voco", .Light, mode)
+        }
         if !sh.is_open() { return 2u8 }
         defer sh.close()
 
@@ -889,9 +1001,11 @@ pub fn main() -> u8 {
             qr_reward: upload_png(mut sh, "${res_dir}/assets/about-reward-qr-256.png")
         }
 
-        let cfg = voco.config.load()
+        let start_tab = initial_tab_from_args()
+        let start_model_tab = if cfg.default_provider.starts_with("cli-") { ModelSubTab.Agents } else { ModelSubTab.Api }
         let state = AppState {
-            tab: initial_tab_from_args()
+            tab: start_tab
+            model_tab: start_model_tab
             cfg: move cfg
             imgs
             res_dir: move res_dir
@@ -928,6 +1042,7 @@ pub fn main() -> u8 {
         state.sv_ready = (bits & 4) != 0
 
         voco.bridge.VocoMac.init_runtime(sh.host_handle())
+        voco.bridge.VocoMac.set_window_theme(if init_dark { 1 } else { 0 })
         sync_native(state)
         apply_app_icon(state)
 
@@ -935,7 +1050,7 @@ pub fn main() -> u8 {
             state.agents = voco.agents.scan_agents(state.cfg)
         }
 
-        let scene = ui.Scene.new<Msg>(480.0, 680.0)
+        let scene = ui.Scene.new<Msg>(520.0, 700.0)
         ui.dispatch_with(mut scene, mut state, .Tick, voco.ui_views.draw, |mut s, move m, move cmds| {
             on_msg(mut s, move m, move cmds)
         })

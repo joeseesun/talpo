@@ -16,13 +16,17 @@ pub struct SavedProvider {
 pub struct AppConfig {
     // Basic
     pub enabled: bool = true
+    pub theme: str = "light"
     pub dictation_lang: str = "zh"
     pub paste_mode: str = "auto"
     pub hotkey_trigger: str = "right_option"
     pub translate_hotkey: str = "opt_shift_space"
     pub hold_preset_ms: u64 = 800
     pub quick_button: str = "side"
+    pub force_touch_enabled: bool = true
     pub flick_enabled: bool = true
+    pub filler_scrub: bool = true
+    pub app_aware: bool = true
     pub launch_at_login: bool = false
     pub haptics_enabled: bool = true
     pub sound_enabled: bool = true
@@ -239,4 +243,8 @@ test "legacy config json decodes with defaults for new fields" {
     assert(decoded.translate_hotkey == "opt_shift_space")
     assert(decoded.sound_enabled)
     assert(!decoded.mute_during_record)
+    assert(decoded.theme == "light")
+    assert(decoded.force_touch_enabled)
+    assert(decoded.filler_scrub)
+    assert(decoded.app_aware)
 }

@@ -25,6 +25,7 @@ extern "C" {
 #define VOCO_EV_PERMS_CHANGED   13
 #define VOCO_EV_CLEAR_HISTORY   14
 #define VOCO_EV_SET_HOTKEY      15
+#define VOCO_EV_RETRY_LAST      16
 
 // SenseVoice local ASR wrapper (native/voco_asr.c)
 const void *voco_asr_open(const char *model_path, const char *tokens_path, const char *language);
@@ -39,6 +40,7 @@ void voco_request_quit(void);
 int32_t voco_should_quit(void);
 void voco_show_main_window(void);
 void voco_hide_main_window(void);
+void voco_set_window_theme(int32_t is_dark);
 void voco_install_close_to_hide(void);
 void voco_sync_config(
     int32_t enabled,
@@ -48,6 +50,7 @@ void voco_sync_config(
     int32_t translate_hotkey, // 0=opt_shift_space, 1=ctrl_shift_t, 2=off
     int32_t hold_ms,          // 0=off, 500, 800, 1500
     int32_t quick_button,     // 0=side, 1=middle, 2=off
+    int32_t force_touch_enabled,
     int32_t flick_enabled,
     int32_t haptics_enabled,
     int32_t sound_enabled,
@@ -63,6 +66,9 @@ int32_t voco_poll_event(char *out_a, int32_t cap_a, char *out_b, int32_t cap_b, 
 void voco_complete_ai(const char *text, const char *fallback_err);
 void voco_complete_cloud_asr(const char *text, const char *fallback_err);
 void voco_get_last_wav(uint8_t *out_buf, int32_t cap, int32_t *out_len);
+int32_t voco_has_last_wav(void);
+void voco_retry_last_audio(void);
+int32_t voco_frontmost_bundle_id(char *out_buf, int32_t out_cap);
 void voco_hud_toast(const char *msg);
 
 // Permissions
