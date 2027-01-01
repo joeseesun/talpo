@@ -2,6 +2,18 @@ import AppKit
 import QuartzCore
 import CoreText
 
+enum Haptics {
+    static func start() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+    }
+    static func tick() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+    }
+    static func done() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+    }
+}
+
 /// Center the actual ink, including CJK fallback fonts and Latin descenders.
 /// Cache the layout until the transcript changes; hover never reflows it.
 private struct CardText {

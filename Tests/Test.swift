@@ -72,6 +72,24 @@ import Speech
             } catch is AIService.Failure {}
         }
         print("Hold presets, FlickDetector hysteresis and AIService checks passed")
+        var hk = HotkeyGesture()
+        precondition(hk.keyDown(at:1.0) == .arm(delay:HotkeyGesture.holdDelay))
+        precondition(!hk.shouldTriggerHold(at:1.10) && hk.shouldTriggerHold(at:1.15))
+        hk.cancelChord()
+        precondition(!hk.shouldTriggerHold(at:2.0))
+        // Quick double-tap locks hands-free mode.
+        precondition(hk.keyDown(at:3.0) == .arm(delay:HotkeyGesture.holdDelay))
+        hk.keyUp(at:3.08,wasCapturing:false)
+        precondition(hk.keyDown(at:3.25) == .doubleTapLock)
+        // Slow taps do not lock.
+        hk.keyUp(at:3.30,wasCapturing:true)
+        precondition(hk.keyDown(at:4.0) == .arm(delay:HotkeyGesture.holdDelay))
+        hk.keyUp(at:4.05,wasCapturing:false)
+        precondition(hk.keyDown(at:4.60) == .arm(delay:HotkeyGesture.holdDelay))
+        // Releasing after capturing does not arm double-tap.
+        hk.keyUp(at:4.70,wasCapturing:true)
+        precondition(hk.keyDown(at:4.80) == .arm(delay:HotkeyGesture.holdDelay))
+        print("HotkeyGesture hold, chord cancel and double-tap lock checks passed")
         var t = Transcript()
         t.accept(start:0,end:1,value:"你",final:false)
         t.accept(start:0,end:2,value:"你好 ，",final:true)

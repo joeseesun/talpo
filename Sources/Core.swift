@@ -83,6 +83,62 @@ struct FlickDetector {
     }
 }
 
+struct HotkeyGesture {
+    static let holdDelay: TimeInterval = 0.14
+    static let doubleTapWindow: TimeInterval = 0.36
+    static let maxTapDuration: TimeInterval = 0.28
+
+    enum DownResult: Equatable {
+        case arm(delay: TimeInterval)
+        case doubleTapLock
+    }
+
+    private var downAt: TimeInterval?
+    private var lastTapUp: TimeInterval?
+    private var chorded = false
+
+    mutating func keyDown(at t: TimeInterval) -> DownResult {
+        if let last = lastTapUp, t - last <= Self.doubleTapWindow {
+            lastTapUp = nil
+            downAt = nil
+            chorded = false
+            return .doubleTapLock
+        }
+        downAt = t
+        chorded = false
+        return .arm(delay: Self.holdDelay)
+    }
+
+    mutating func cancelChord() {
+        chorded = true
+        downAt = nil
+        lastTapUp = nil
+    }
+
+    func shouldTriggerHold(at t: TimeInterval) -> Bool {
+        guard !chorded, let downAt else { return false }
+        return t - downAt >= Self.holdDelay
+    }
+
+    mutating func keyUp(at t: TimeInterval, wasCapturing: Bool) {
+        let start = downAt
+        let wasChorded = chorded
+        downAt = nil
+        chorded = false
+        if !wasCapturing && !wasChorded, let start, t - start <= Self.maxTapDuration {
+            lastTapUp = t
+        } else {
+            lastTapUp = nil
+        }
+    }
+
+    mutating func reset() {
+        downAt = nil
+        lastTapUp = nil
+        chorded = false
+    }
+}
+
 // SpeechTranscriber can revise the entire current phrase on every character.
 struct Transcript {
     struct Part {

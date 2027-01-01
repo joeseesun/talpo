@@ -73,9 +73,16 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
     private var finishing = false
     private var ready = false
     private var released = false
+    private enum ActiveTrigger: Equatable {
+        case mouse(CGMouseButton)
+        case hotkey(keyCode: Int64, locked: Bool)
+    }
     private var sequence = 0
     private var pending = false
-    private var activeButton: CGMouseButton = .left
+    private var activeTrigger: ActiveTrigger = .mouse(.left)
+    private var hotkey = HotkeyGesture()
+    private var hotkeyTimer: Timer?
+    private var hotkeyDown = false
     private var flick = FlickDetector()
     private var selectedContext: String?
     private var aiTask: Task<Void, Never>?
@@ -459,7 +466,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             return
         }
         if tap == nil {
-            let kinds:[CGEventType] = [.leftMouseDown,.leftMouseUp,.leftMouseDragged,.otherMouseDown,.otherMouseUp,.otherMouseDragged,.rightMouseDown,.keyDown]
+            let kinds:[CGEventType] = [.leftMouseDown,.leftMouseUp,.leftMouseDragged,.otherMouseDown,.otherMouseUp,.otherMouseDragged,.mouseMoved,.rightMouseDown,.keyDown,.flagsChanged]
             let mask = kinds.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
             if let t = CGEvent.tapCreate(tap:.cgSessionEventTap,place:.headInsertEventTap,options:.defaultTap,
                          eventsOfInterest:mask,callback:monitor,userInfo:Unmanaged.passUnretained(self).toOpaque()) {
@@ -499,6 +506,66 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         }
         guard event.getIntegerValueField(.eventSourceUserData) != syntheticTag else { return true }
         switch kind {
+        case .mouseMoved:
+            if capture && !released, case .hotkey = activeTrigger, m.flickEnabled {
+                updateFlick(event.location)
+            }
+            return true
+        case .flagsChanged:
+            guard m.hotkeyTrigger != .off else { return true }
+            let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+            let targetFlag = m.hotkeyTrigger.flag
+            let relevantMods:CGEventFlags = [.maskCommand,.maskControl,.maskAlternate,.maskShift,.maskSecondaryFn]
+            let otherMods = event.flags.intersection(relevantMods.subtracting(targetFlag))
+            guard keyCode == m.hotkeyTrigger.keyCode else {
+                if !otherMods.isEmpty && hotkeyDown { disarmHotkey(cancelChord:true) }
+                return true
+            }
+            let isDown = event.flags.contains(targetFlag)
+            if isDown {
+                if !otherMods.isEmpty {
+                    disarmHotkey(cancelChord:true)
+                    return true
+                }
+                guard !hotkeyDown else { return true }
+                hotkeyDown = true
+                if capture && !released {
+                    if case .hotkey(_, let locked) = activeTrigger, locked {
+                        hotkey.reset()
+                        endListening()
+                    }
+                    return true
+                }
+                if pending { cancel(false); return true }
+                guard m.enabled, m.mic, format != nil else { return true }
+                switch hotkey.keyDown(at:now) {
+                case .doubleTapLock:
+                    hotkeyTimer?.invalidate(); hotkeyTimer = nil
+                    activity = ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep,.latencyCritical], reason:"Track locked hotkey and follow the pointer")
+                    beginCapture(at:event.location,trigger:.hotkey(keyCode:keyCode,locked:true),allowCopySelection:true)
+                case .arm(let delay):
+                    hotkeyTimer?.invalidate()
+                    let timer = Timer(fire:Date(timeIntervalSinceNow:delay),interval:0,repeats:false) { [weak self] _ in
+                        guard let self, self.hotkeyDown, self.hotkey.shouldTriggerHold(at:self.now),
+                              !self.capture, self.m.enabled, self.m.mic, self.format != nil else { return }
+                        self.activity = ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep,.latencyCritical], reason:"Track hotkey hold and follow the pointer")
+                        let origin = CGEvent(source:nil)?.location ?? event.location
+                        self.beginCapture(at:origin,trigger:.hotkey(keyCode:keyCode,locked:false),allowCopySelection:true)
+                    }
+                    hotkeyTimer = timer
+                    RunLoop.main.add(timer,forMode:.common)
+                }
+            } else {
+                hotkeyDown = false
+                hotkeyTimer?.invalidate(); hotkeyTimer = nil
+                if capture && !released, case .hotkey(let activeCode, let locked) = activeTrigger, activeCode == keyCode {
+                    hotkey.keyUp(at:now,wasCapturing:true)
+                    if !locked { endListening() }
+                } else {
+                    hotkey.keyUp(at:now,wasCapturing:false)
+                }
+            }
+            return true
         case .otherMouseDown:
             let number = event.getIntegerValueField(.mouseEventButtonNumber)
             guard m.quickButton.matches(number) else { return true }
@@ -511,18 +578,18 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             triggerImmediate(at:event.location,button:button,allowCopySelection:true)
             return false
         case .otherMouseDragged:
-            if capture && !released && activeButton != .left {
+            if capture && !released, case .mouse(let btn) = activeTrigger, btn != .left {
                 if m.flickEnabled { updateFlick(event.location) }
                 return false
             }
             return true
         case .otherMouseUp:
             let number = event.getIntegerValueField(.mouseEventButtonNumber)
-            if capture && !released && activeButton != .left && UInt32(number) == activeButton.rawValue {
+            if capture && !released, case .mouse(let btn) = activeTrigger, btn != .left, UInt32(number) == btn.rawValue {
                 endListening()
                 return false
             }
-            if swallowUntilUp && activeButton != .left && UInt32(number) == activeButton.rawValue {
+            if swallowUntilUp, case .mouse(let btn) = activeTrigger, btn != .left, UInt32(number) == btn.rawValue {
                 swallowUntilUp = false
                 return false
             }
@@ -558,7 +625,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         case .leftMouseDragged:
             if capture && released {
                 click.move(event.location)
-            } else if capture && !released && activeButton == .left {
+            } else if capture && !released && activeTrigger == .mouse(.left) {
                 if m.flickEnabled { updateFlick(event.location) }
                 event.type = .mouseMoved
             } else if capture || swallowUntilUp {
@@ -569,8 +636,8 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             }
         case .leftMouseUp:
             disarm()
-            if activeButton == .left { swallowUntilUp = false }
-            if capture && !released && activeButton == .left {
+            if activeTrigger == .mouse(.left) { swallowUntilUp = false }
+            if capture && !released && activeTrigger == .mouse(.left) {
                 endListening()
             } else if capture, ready, let p = click.up(event.location) {
                 if let selected { confirm(selected,at:p) }
@@ -578,6 +645,9 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
                 selected = nil
             } else { selected = nil }
         case .keyDown,.rightMouseDown:
+            if kind == .keyDown && hotkeyDown && !capture {
+                disarmHotkey(cancelChord:true)
+            }
             disarm()
             let esc = kind == .keyDown && event.getIntegerValueField(.keyboardEventKeycode) == 53
             if pending { cancel(false); return !esc }
@@ -623,6 +693,11 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             self.activity = nil
         }
     }
+    private func disarmHotkey(cancelChord:Bool) {
+        hotkeyTimer?.invalidate()
+        hotkeyTimer = nil
+        if cancelChord { hotkey.cancelChord() }
+    }
     private func trigger() {
         guard hold.origin != nil else { return }
         guard hold.due(now) else { scheduleTrigger(); return }
@@ -630,13 +705,13 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
               m.enabled, m.mic, format != nil else { disarm(); return }
         if let p = CGEvent(source:nil)?.location { hold.moved(p) }
         guard let origin = hold.origin else { disarm(); return }
-        beginCapture(at:origin,button:.left,allowCopySelection:false)
+        beginCapture(at:origin,trigger:.mouse(.left),allowCopySelection:false)
     }
     private func triggerImmediate(at origin:CGPoint,button:CGMouseButton,allowCopySelection:Bool) {
         guard m.enabled, m.mic, format != nil else { disarm(); return }
-        beginCapture(at:origin,button:button,allowCopySelection:allowCopySelection)
+        beginCapture(at:origin,trigger:.mouse(button),allowCopySelection:allowCopySelection)
     }
-    private func beginCapture(at origin:CGPoint,button:CGMouseButton,allowCopySelection:Bool) {
+    private func beginCapture(at origin:CGPoint,trigger:ActiveTrigger,allowCopySelection:Bool) {
         guard let format else { disarm(); return }
         guard AVCaptureDevice.authorizationStatus(for:.audio) == .authorized else {
             disarm()
@@ -646,10 +721,11 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         let warmed = primed
         primed = nil
         capture = true
-        activeButton = button
+        activeTrigger = trigger
         flick.begin(at:origin)
         selectedContext = nil
         forceClickPaste = false
+        Haptics.start()
         disarm()
         sequence += 1
         let id = sequence
@@ -765,7 +841,10 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         guard m.flickEnabled, capture, !released else { return }
         let before = flick.action
         let next = flick.update(to:point)
-        if next != before { showCapture() }
+        if next != before {
+            Haptics.tick()
+            showCapture()
+        }
     }
     private func showCapture() {
         guard capture, !released, !ready, !finishing else { return }
@@ -775,10 +854,22 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             hud.show(mode,flick.action.badge,text,accent:flickColor(for:flick.action))
             return
         }
+        let isLocked:Bool
+        if case .hotkey(_, let locked) = activeTrigger { isLocked = locked } else { isLocked = false }
         if selectedContext != nil {
-            let label = audioStatus.phase == .starting ? "Rewrite · Starting mic…" : "Rewrite · Listening…"
+            let label = isLocked ? "Rewrite · Locked…" : (audioStatus.phase == .starting ? "Rewrite · Starting mic…" : "Rewrite · Listening…")
             let mode:BubbleMode = audioStatus.phase == .listening ? .record : .finish
             hud.show(mode,label,text,accent:Self.rewriteAccent)
+            return
+        }
+        if isLocked {
+            switch audioStatus.phase {
+            case .starting: hud.show(.finish,"Locked · Starting mic…")
+            case .reconnecting: hud.show(.finish,"Locked · Reconnecting…")
+            case .waiting where text.isEmpty: hud.show(.finish,"Locked · Speak now…")
+            case .listening, .waiting: hud.show(.record,"Locked · Listening…",text)
+            case .failed: break
+            }
             return
         }
         switch audioStatus.phase {
@@ -826,10 +917,22 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         guard capture else { return }
         hud.move()
         if !released {
-            // A missed mouse-up must not keep the microphone open.
-            if now-started > 0.3 && !CGEventSource.buttonState(.hidSystemState,button:activeButton) {
-                endListening()
-            } else { checkMicrophone() }
+            // A missed mouse-up or key-up must not keep the microphone open.
+            if now-started > 0.3 {
+                switch activeTrigger {
+                case .mouse(let button):
+                    if !CGEventSource.buttonState(.hidSystemState,button:button) {
+                        endListening()
+                        return
+                    }
+                case .hotkey(let keyCode, let locked):
+                    if !locked && !CGEventSource.keyState(.hidSystemState,key:CGKeyCode(keyCode)) {
+                        endListening()
+                        return
+                    }
+                }
+            }
+            checkMicrophone()
         } else if ready && !pending {
             track(NSEvent.mouseLocation)
         }
@@ -1000,6 +1103,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
                     })
                     if error == nil {
                         m.recent = value
+                        Haptics.done()
                         hud.dismiss(into:NSEvent.mouseLocation)
                         cancel(false,keepExit:true)
                         if let fallback { hud.toast(fallback) }
@@ -1170,7 +1274,10 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         cancel(false,keepExit:true)
         offerCopy = error != nil
         if let error { hud.toast(error.rawValue + " · Menu → Copy Transcript") }
-        else if let fallback { hud.toast(fallback) }
+        else {
+            Haptics.done()
+            if let fallback { hud.toast(fallback) }
+        }
     }
 
     private func fail(_ message:String) {
@@ -1188,7 +1295,8 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         live?.cancel(); live = nil; streamingText = ""; localDone = false
         remote?.cancel(); remote = nil; clip = nil
         aiTask?.cancel(); aiTask = nil
-        selectedContext = nil; flick.reset(); forceClickPaste = false; activeButton = .left
+        hotkeyTimer?.invalidate(); hotkeyTimer = nil; hotkeyDown = false
+        selectedContext = nil; flick.reset(); forceClickPaste = false; activeTrigger = .mouse(.left)
         localJob?.cancel(); localJob = nil; localClip = nil; localResult = nil
         invalidateClick()
         hover = nil; lastPoint = nil; lastProbe = -1

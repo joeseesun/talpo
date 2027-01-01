@@ -36,6 +36,30 @@ enum QuickButton:String, CaseIterable {
         }
     }
 }
+enum HotkeyTrigger:String, CaseIterable {
+    case rightOption = "Right ⌥"
+    case rightCommand = "Right ⌘"
+    case fn = "Fn"
+    case off = "Off"
+
+    var keyCode:Int64 {
+        switch self {
+        case .rightOption: return 61
+        case .rightCommand: return 54
+        case .fn: return 63
+        case .off: return -1
+        }
+    }
+
+    var flag:CGEventFlags {
+        switch self {
+        case .rightOption: return .maskAlternate
+        case .rightCommand: return .maskCommand
+        case .fn: return .maskSecondaryFn
+        case .off: return []
+        }
+    }
+}
 enum SettingsTab:String, CaseIterable {
     case voice = "Voice"
     case gestures = "Gestures & AI"
@@ -77,6 +101,9 @@ final class Model: ObservableObject {
     }
     @Published var quickButton = QuickButton(rawValue:UserDefaults.standard.string(forKey:"quickButton") ?? "") ?? .side {
         didSet { UserDefaults.standard.set(quickButton.rawValue,forKey:"quickButton") }
+    }
+    @Published var hotkeyTrigger = HotkeyTrigger(rawValue:UserDefaults.standard.string(forKey:"hotkeyTrigger") ?? "") ?? .rightOption {
+        didSet { UserDefaults.standard.set(hotkeyTrigger.rawValue,forKey:"hotkeyTrigger") }
     }
     @Published var flickEnabled:Bool = {
         if UserDefaults.standard.object(forKey:"flickEnabled") == nil { return true }
@@ -230,7 +257,8 @@ struct Home: View {
     }
     private var hintText:String {
         var triggers = [String]()
-        if m.quickButton != .off { triggers.append("Hold \(m.quickButton.rawValue.lowercased()) button") }
+        if m.hotkeyTrigger != .off { triggers.append("Hold \(m.hotkeyTrigger.rawValue)") }
+        if m.quickButton != .off { triggers.append("hold \(m.quickButton.rawValue.lowercased()) button") }
         if m.holdPreset != .off { triggers.append("hold left click (\(m.holdPreset.label))") }
         let start = triggers.isEmpty ? "Enable a trigger in Settings" : triggers.joined(separator:" or ")
         let end = m.pasteMode == .auto ? "Release to paste at cursor." : "Release, then click a text field to paste."
@@ -397,6 +425,20 @@ struct Home: View {
                     }
                 }
             }.padding(3).background(black.opacity(0.075),in:RoundedRectangle(cornerRadius:9)).padding(.top,6)
+
+            Text("Keyboard / Trackpad").font(.system(size:12,weight:.medium)).padding(.top,12)
+            HStack(spacing:2) {
+                ForEach(HotkeyTrigger.allCases,id: \.self) { key in
+                    Button { m.hotkeyTrigger = key } label:{
+                        Text(key.rawValue).font(.system(size:12,weight:.medium)).lineLimit(1)
+                            .frame(maxWidth:.infinity).frame(height:28)
+                            .background(m.hotkeyTrigger == key ? white : .clear,in:RoundedRectangle(cornerRadius:6))
+                            .contentShape(Rectangle())
+                    }
+                }
+            }.padding(3).background(black.opacity(0.075),in:RoundedRectangle(cornerRadius:9)).padding(.top,6)
+            Text("Hold to speak or rewrite selection. Double-tap to lock; glide trackpad to flick.")
+                .font(.system(size:11)).foregroundStyle(subtle).fixedSize(horizontal:false,vertical:true).padding(.top,5)
 
             Text("Left Hold").font(.system(size:12,weight:.medium)).padding(.top,12)
             HStack(spacing:2) {
