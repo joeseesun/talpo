@@ -3,6 +3,12 @@
 // opening the microphone, posting system events or using a real user's editor.
 extension Controller {
     func checkGesture() {
+        let savedPasteMode = UserDefaults.standard.string(forKey:"pasteMode")
+        func restorePasteMode() {
+            if let savedPasteMode { UserDefaults.standard.set(savedPasteMode,forKey:"pasteMode") }
+            else { UserDefaults.standard.removeObject(forKey:"pasteMode") }
+        }
+        m.pasteMode = .click
         status = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
         let pad = NSView(frame:NSRect(x:0,y:0,width:300,height:120))
         window = NSWindow(contentRect:pad.frame,styleMask:[.titled],backing:.buffered,defer:false)
@@ -104,6 +110,13 @@ extension Controller {
                     let menu = NSMenu()
                     menuNeedsUpdate(menu)
                     precondition(menu.item(withTitle: "Transcription Setting…")?.action == #selector(preferences))
+                    guard let autoPasteItem = menu.item(withTitle:"Auto-Paste at Cursor") else { fatalError("Missing Auto-Paste menu item") }
+                    precondition(autoPasteItem.state == .off)
+                    menu.performActionForItem(at:menu.index(of:autoPasteItem))
+                    precondition(m.pasteMode == .auto)
+                    menuNeedsUpdate(menu)
+                    precondition(menu.item(withTitle:"Auto-Paste at Cursor")?.state == .on)
+                    m.pasteMode = .click
                     precondition(menu.item(withTitle: "Disable")?.action == #selector(toggle))
                     m.enabled = false
                     menuNeedsUpdate(menu)
@@ -144,6 +157,7 @@ extension Controller {
                     print("Release, blank click, drag, Esc, one-shot paste and history recall, failure and clearing passed")
                     window.orderOut(nil)
                     NSStatusBar.system.removeStatusItem(status)
+                    restorePasteMode()
                     exit(0)
                 }
             }

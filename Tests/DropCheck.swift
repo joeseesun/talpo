@@ -1,5 +1,12 @@
 import AppKit
 
+final class NilProvider:NSObject,NSPasteboardItemDataProvider {
+    static let shared = NilProvider()
+    func pasteboard(_ pasteboard:NSPasteboard?,item:NSPasteboardItem,provideDataForType type:NSPasteboard.PasteboardType) {
+        // Deliberately leave promised data unavailable.
+    }
+}
+
 extension DropTarget {
     func acceptsTestFocus(_ node:AXUIElement?,bundle:String)->Bool {
         resolveFocus(node,bundle:bundle) != nil
@@ -14,7 +21,7 @@ extension DropTarget {
         var probes = 0, deliveries = 0
         var moved = 0, canceled = false, expired = false
         let scratch = NSPasteboard.withUniqueName()
-        let temporary = TemporaryPasteboard(scratch)
+        let temporary = TemporaryPasteboard(scratch,restoreDelay:0.25)
         let item = NSPasteboardItem()
         let sample = Data([0,255,12,5])
         item.setData(sample,forType:.png)
@@ -40,6 +47,15 @@ extension DropTarget {
         temporary.restore()
         precondition(scratch.data(forType:bitmap) == large && sends == 3)
         print("16 MiB clipboard restored byte-for-byte")
+        scratch.clearContents()
+        let promised = NSPasteboardItem()
+        promised.setString("kept",forType:.string)
+        promised.setDataProvider(NilProvider.shared,forTypes:[NSPasteboard.PasteboardType("test.talpo.promised")])
+        scratch.writeObjects([promised])
+        precondition(temporary.use("after promised",verify:{ true }) { sends += 1 })
+        temporary.restore()
+        precondition(scratch.string(forType:.string) == "kept" && sends == 4)
+        print("Promised/nil clipboard type skipped while valid types restored")
         scratch.clearContents()
         precondition(temporary.use("once",verify:{ true }) {})
         precondition(scratch.string(forType:.string) == "once")

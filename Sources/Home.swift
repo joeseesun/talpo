@@ -4,6 +4,10 @@ import AppKit
 enum Provider:String, CaseIterable {
     case local = "Local", deep = "DeepSeek", qwen = "Qwen Live"
 }
+enum PasteMode:String, CaseIterable {
+    case auto = "Auto-paste"
+    case click = "Click to paste"
+}
 final class Model: ObservableObject {
     @Published var mic = false
     @Published var micWaiting = false
@@ -26,6 +30,9 @@ final class Model: ObservableObject {
     @Published var provider = Provider(rawValue:UserDefaults.standard.string(forKey:"provider") ?? "") ??
         (UserDefaults.standard.bool(forKey:"asrEnabled") ? .deep : .local) {
         didSet { UserDefaults.standard.set(provider.rawValue,forKey:"provider") }
+    }
+    @Published var pasteMode = PasteMode(rawValue:UserDefaults.standard.string(forKey:"pasteMode") ?? "") ?? .auto {
+        didSet { UserDefaults.standard.set(pasteMode.rawValue,forKey:"pasteMode") }
     }
     @Published var editing:Provider = .local
     @Published var hasDeep = UserDefaults.standard.bool(forKey:"keySaved")
@@ -141,7 +148,7 @@ struct Home: View {
                         .frame(width:22,height:24).foregroundStyle(subtle).contentShape(Rectangle())
                 }.help("Close window and keep talpo in the menu bar")
             }
-            Text(m.enabled ? "\(DropConfig.holdHint) to speak. Release, then click a text field to paste." : "Disabled")
+            Text(m.enabled ? (m.pasteMode == .auto ? "\(DropConfig.holdHint) to speak. Release to paste at cursor." : "\(DropConfig.holdHint) to speak. Release, then click a text field to paste.") : "Disabled")
                 .font(.system(size:14)).foregroundStyle(subtle).fixedSize(horizontal:false,vertical:true).lineSpacing(2).padding(.top,9)
             if !m.enabled {
                 action("Enable",m.toggle,true).padding(.top,17)
@@ -242,6 +249,20 @@ struct Home: View {
             if !m.cloudMessage.isEmpty {
                 Text(m.cloudMessage).font(.system(size:12)).foregroundStyle(subtle).padding(.top,7).fixedSize(horizontal:false,vertical:true)
             }
+            Text("Paste Mode").font(.system(size:12,weight:.medium)).padding(.top,14)
+            HStack(spacing:2) {
+                ForEach(PasteMode.allCases,id: \.self) { mode in
+                    Button { m.pasteMode = mode } label:{
+                        Text(mode.rawValue).font(.system(size:12,weight:.medium)).lineLimit(1)
+                            .frame(maxWidth:.infinity).frame(height:28)
+                            .background(m.pasteMode == mode ? white : .clear,in:RoundedRectangle(cornerRadius:6))
+                            .contentShape(Rectangle())
+                    }
+                }
+            }.padding(3).background(black.opacity(0.075),in:RoundedRectangle(cornerRadius:9)).padding(.top,8)
+            Text(m.pasteMode == .auto ? "Paste straight at the cursor when you stop speaking." : "Follow the cursor until you click a text field.")
+                .font(.system(size:12)).foregroundStyle(subtle)
+                .fixedSize(horizontal:false,vertical:true).padding(.top,6)
             HStack(spacing:10) {
                 if m.hasKey {
                     Button("Delete key") { m.erase(); key = "" }

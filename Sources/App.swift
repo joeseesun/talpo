@@ -55,6 +55,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
     private enum Destination {
         case trial
         case editor(DropTarget)
+        case window(pid_t)
     }
     private let probes = DispatchQueue(label:"local.talpo.hover",qos:.userInitiated)
     private let clicks = DispatchQueue(label:"local.talpo.click",qos:.userInitiated)
@@ -146,6 +147,9 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
     @objc private func preferences() {
         m.openSettings()
         show()
+    }
+    @objc private func togglePasteMode() {
+        m.pasteMode = m.pasteMode == .auto ? .click : .auto
     }
     @objc private func toggle() {
         m.enabled.toggle()
@@ -283,6 +287,9 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             choice.state = language == lang ? .on : .off
         }
         menu.addItem(withTitle:"Dictation Language",action:nil,keyEquivalent:"").submenu = languages
+        let autoPaste = menu.addItem(withTitle:"Auto-Paste at Cursor",action:#selector(togglePasteMode),keyEquivalent:"")
+        autoPaste.target = self
+        autoPaste.state = m.pasteMode == .auto ? .on : .off
         item("Transcription Setting…",#selector(preferences))
         item(m.enabled ? "Disable" : "Enable",#selector(toggle))
         menu.addItem(.separator())
@@ -706,10 +713,11 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
     }
 
     private func startTracking() {
-        // Let Codex publish its web controls while we listen, before the
-        // first hover or the first click on a recalled transcript.
+        // Let Chromium/Electron apps publish web controls while we listen,
+        // before the first hover or click on a recalled transcript.
         if m.access, let front = NSWorkspace.shared.frontmostApplication,
-           let bundle = front.bundleIdentifier, bundle == "com.openai.codex" {
+           front.processIdentifier != getpid(),
+           let bundle = front.bundleIdentifier {
             let pid = front.processIdentifier
             probes.async { DropTarget.prepareWebEditor(process:pid,bundle:bundle) }
         }
@@ -821,11 +829,37 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         markReady()
     }
     private func markReady() {
+        let id = sequence
         clip = nil
         remote = nil
         ready = true
         finishing = false
         history.save(value)
+        if released && m.pasteMode == .auto && m.access,
+           let front = NSWorkspace.shared.frontmostApplication {
+            let pid = front.processIdentifier
+            if pid != getpid() {
+                let skipFinder = front.bundleIdentifier == "com.apple.finder" && !DropTarget.isEditableFocused(process:pid)
+                if !skipFinder && !DropTarget.isProtectedFocused(process:pid) {
+                    let error = DropTarget.pasteToFrontmost(value,expectedPid:pid,stillValid:{
+                        self.sequence == id && self.capture && self.ready
+                    })
+                    if error == nil {
+                        m.recent = value
+                        hud.dismiss(into:NSEvent.mouseLocation)
+                        cancel(false,keepExit:true)
+                        if let fallback { hud.toast(fallback) }
+                        return
+                    }
+                }
+            } else if window.isVisible && !m.settings {
+                m.recent = value
+                hud.dismiss(into:NSEvent.mouseLocation)
+                cancel(false,keepExit:true)
+                if let fallback { hud.toast(fallback) }
+                return
+            }
+        }
         hud.show(.ready,"",value)
         if released { track(NSEvent.mouseLocation) }
     }
@@ -850,7 +884,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             return
         }
         switch hover {
-        case .trial: setHover(nil)
+        case .trial, .window: setHover(nil)
         case .editor(let target):
             if let box = target.bounds {
                 if !box.contains(p) { setHover(nil) }
@@ -904,12 +938,13 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             guard number > 0 else { return }
             ClickProbe.resolve(on:self.clicks,until:deadline,valid:{
                 valid() && self.m.access && number == NSWindow.windowNumber(at:here,belowWindowWithWindowNumber:0)
-            },read:{ () -> Result<DropTarget,DropError> in
+            },read:{ () -> Result<Destination,DropError> in
                 DropTarget.prepareWebEditor(at:point)
-                guard let target = DropTarget.at(point) else { return .failure(.focus) }
-                return .success(target)
+                if let target = DropTarget.at(point) { return .success(.editor(target)) }
+                if let fallbackPid = DropTarget.fallbackProcess(at:point) { return .success(.window(fallbackPid)) }
+                return .failure(.focus)
             },finish:{ result in
-                if case .success(let target) = result { self.confirm(.editor(target),at:point) }
+                if case .success(let destination) = result { self.confirm(destination,at:point) }
             })
         }
     }
@@ -939,13 +974,33 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
                 self.completePaste(error:nil)
             case .editor(let candidate):
                 ClickProbe.resolve(on:self.clicks,until:deadline,valid:valid,read:{
-                    candidate.recheck(at:point)
+                    candidate.recheckForPaste(at:point)
                 },finish:{ result in
                     guard self.m.access else { self.completePaste(error:.access); return }
                     switch result {
                     case .failure(let reason): self.completePaste(error:reason)
                     case .success(let current):
                         let error = current.insert(self.value,stillValid:{
+                            valid() && self.m.access && DispatchTime.now() < deadline
+                        })
+                        if valid() { self.completePaste(error:error) }
+                    }
+                })
+            case .window(let targetPid):
+                ClickProbe.resolve(on:self.clicks,until:deadline,valid:valid,read:{ () -> Result<pid_t,DropError> in
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPid else {
+                        return .failure(.focus)
+                    }
+                    guard !DropTarget.isProtectedFocused(process:targetPid) else {
+                        return .failure(.focus)
+                    }
+                    return .success(targetPid)
+                },finish:{ result in
+                    guard self.m.access else { self.completePaste(error:.access); return }
+                    switch result {
+                    case .failure(let reason): self.completePaste(error:reason)
+                    case .success(let pid):
+                        let error = DropTarget.pasteToFrontmost(self.value,expectedPid:pid,stillValid:{
                             valid() && self.m.access && DispatchTime.now() < deadline
                         })
                         if valid() { self.completePaste(error:error) }

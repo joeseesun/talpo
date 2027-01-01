@@ -185,17 +185,51 @@ enum ClickProbe {
     }
 }
 
+private final class PreparedApps {
+    static let shared = PreparedApps()
+    private let lock = NSLock()
+    private var pids = Set<pid_t>()
+
+    func claim(_ id: pid_t) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return pids.insert(id).inserted
+    }
+}
+
 struct DropTarget {
     let point:CGPoint
     let process:pid_t
     let field:AXUIElement
     let bounds:CGRect?
     let window:AXUIElement?
+    private static let skippedBundles:Set<String> = [
+        "com.apple.finder","com.apple.dock","com.apple.WindowManager",
+        "com.apple.controlcenter","com.apple.notificationcenterui"
+    ]
     private static let webApps:Set<String> = [
-        "com.bytedance.macos.feishu","com.larksuite.lark.mac","com.openai.codex","com.openai.chat","com.google.Chrome"
+        "com.bytedance.macos.feishu","com.larksuite.lark.mac","com.electron.lark",
+        "com.openai.codex","com.openai.chat","com.google.Chrome","dev.kite.browser"
+    ]
+    private static let controlRoles:Set<String> = [
+        "AXButton","AXMenuItem","AXMenuBarItem","AXMenu",
+        "AXPopUpButton","AXCheckBox","AXRadioButton","AXTab","AXSlider"
+    ]
+    private static let webFrameworks = [
+        "Electron Framework.framework",
+        "Chromium Embedded Framework.framework",
+        "Google Chrome Framework.framework"
     ]
     private var web:Bool {
-        Self.webApps.contains(NSRunningApplication(processIdentifier:process)?.bundleIdentifier ?? "")
+        guard let app = NSRunningApplication(processIdentifier:process) else { return false }
+        return Self.isWebOrElectron(bundle:app.bundleIdentifier ?? "",app:app)
+    }
+
+    private static func isWebOrElectron(bundle:String,app:NSRunningApplication?)->Bool {
+        if webApps.contains(bundle) || bundle.hasPrefix("com.electron.") { return true }
+        guard let frameworks = app?.bundleURL?.appendingPathComponent("Contents/Frameworks").path else { return false }
+        let fm = FileManager.default
+        return webFrameworks.contains { fm.fileExists(atPath:frameworks + "/" + $0) }
     }
 
     static func prepareWebEditor(at p:CGPoint) {
@@ -203,23 +237,56 @@ struct DropTarget {
         AXUIElementSetMessagingTimeout(system,0.20)
         guard let node = hit(p,in:system) else { return }
         let id = pid(node)
-        guard id > 0,id != getpid(),let bundle = NSRunningApplication(processIdentifier:id)?.bundleIdentifier,
-              webApps.contains(bundle) else { return }
+        guard id > 0, id != getpid(),
+              let bundle = NSRunningApplication(processIdentifier:id)?.bundleIdentifier else { return }
         prepareWebEditor(process:id,bundle:bundle)
     }
 
     static func prepareWebEditor(process id:pid_t,bundle:String) {
+        guard id > 0, id != getpid(), !skippedBundles.contains(bundle) else { return }
+        guard PreparedApps.shared.claim(id) else { return }
         let app = AXUIElementCreateApplication(id)
         AXUIElementSetMessagingTimeout(app,0.12)
-        // Codex can expose just its full-window scroll view until the
-        // web accessibility tree is enabled. Read back the runtime flag
-        // on later probes, as the setter can report an unsupported value.
-        if bundle == "com.openai.codex", attr(app,"AXEnhancedUserInterface") as? Bool == false {
-            _ = AXUIElementSetAttributeValue(app,"AXEnhancedUserInterface" as CFString,kCFBooleanTrue)
-        }
         if attr(app,"AXManualAccessibility") as? Bool != true {
             _ = AXUIElementSetAttributeValue(app,"AXManualAccessibility" as CFString,kCFBooleanTrue)
         }
+        let running = NSRunningApplication(processIdentifier:id)
+        if isWebOrElectron(bundle:bundle,app:running), attr(app,"AXEnhancedUserInterface") as? Bool == false {
+            _ = AXUIElementSetAttributeValue(app,"AXEnhancedUserInterface" as CFString,kCFBooleanTrue)
+        }
+    }
+
+    static func isProtectedFocused(process id:pid_t)->Bool {
+        guard let focus = focused(id) else { return false }
+        return isProtected(focus)
+    }
+
+    static func isEditableFocused(process id:pid_t)->Bool {
+        guard let focus = focused(id) else { return false }
+        return editable(focus) != nil
+    }
+
+    static func fallbackProcess(at p:CGPoint)->pid_t? {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system,0.20)
+        if let node = hit(p,in:system) {
+            if isProtected(node) || controlRoles.contains(role(node)) { return nil }
+            let id = pid(node)
+            if id > 0 && id != getpid() { return id }
+        }
+        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else {
+            return nil
+        }
+        for info in windows {
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  let dict = info[kCGWindowBounds as String] as? [String:Any],
+                  let bounds = CGRect(dictionaryRepresentation:dict as CFDictionary),
+                  bounds.contains(p),
+                  let owner = info[kCGWindowOwnerPID as String] as? pid_t,
+                  owner > 0, owner != getpid() else { continue }
+            return owner
+        }
+        return nil
     }
 
     static func at(_ p:CGPoint)->DropTarget? {
@@ -295,9 +362,35 @@ struct DropTarget {
         return .success(current)
     }
 
+    func recheckForPaste(at p:CGPoint)->Result<DropTarget,DropError> {
+        if case .success(let current) = recheck(at:p) { return .success(current) }
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              front.processIdentifier == process else { return .failure(.focus) }
+        if Self.isProtectedFocused(process:process) { return .failure(.focus) }
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system,0.20)
+        if let node = hit(p,in:system), isProtected(node) { return .failure(.focus) }
+        return .success(self)
+    }
+
+    static func pasteToFrontmost(_ text:String,expectedPid:pid_t? = nil,stillValid:()->Bool)->DropError? {
+        guard stillValid(), !text.isEmpty else { return .moved }
+        guard let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              frontPid > 0, frontPid != getpid() else { return .focus }
+        if let expectedPid, frontPid != expectedPid { return .focus }
+        guard !isProtectedFocused(process:frontPid) else { return .focus }
+        var failure = DropError.clipboard
+        let sent = paste(text,into:frontPid,verify:{
+            guard stillValid() else { failure = .moved; return false }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPid,
+                  !isProtectedFocused(process:frontPid) else { failure = .focus; return false }
+            return true
+        })
+        return sent ? nil : failure
+    }
+
     func insert(_ text:String,stillValid:()->Bool)->DropError? {
         guard stillValid(), !text.isEmpty else { return .moved }
-        let prefersPaste = web
         func insertSelection() -> DropError? {
             guard let edit = focusedEditor(), stillValid() else { return .focus }
             guard isWritable(edit,"AXSelectedText"), stillValid(),
@@ -305,35 +398,32 @@ struct DropTarget {
             else { return .clipboard }
             return nil
         }
-        if !prefersPaste {
-            let result = insertSelection()
-            if result != .clipboard { return result }
-        }
-        // Prefer a real Paste command for web document models. Check focus
-        // again after taking the clipboard snapshot.
+        // Prefer a real system-level Paste command for all apps so custom,
+        // Electron, and web editors receive text reliably.
         var failure = DropError.clipboard
         let sent = Self.paste(text,into:process,verify:{
-            guard stillValid(), focusedEditor() != nil, stillValid() else { failure = .focus; return false }
+            guard stillValid() else { failure = .moved; return false }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == process,
+                  !Self.isProtectedFocused(process:process) else { failure = .focus; return false }
             return true
         })
         if sent { return nil }
-        // No command was sent. Preserve direct insertion for writable editors
-        // when the original clipboard cannot be safely restored.
-        if prefersPaste && failure == .clipboard && stillValid() { return insertSelection() }
+        if failure == .clipboard && stillValid() { return insertSelection() }
         return failure
     }
 
-    // Editors without writable AXSelectedText get one Paste command, never Return.
+    // Send one system-level Paste command (⌘V), never Return.
     private static func paste(_ text:String, into id:pid_t, verify:()->Bool) -> Bool {
-        guard let down = CGEvent(keyboardEventSource:nil,virtualKey:9,keyDown:true),
-              let up = CGEvent(keyboardEventSource:nil,virtualKey:9,keyDown:false) else { return false }
+        let source = CGEventSource(stateID:.privateState)
+        guard let down = CGEvent(keyboardEventSource:source,virtualKey:9,keyDown:true),
+              let up = CGEvent(keyboardEventSource:source,virtualKey:9,keyDown:false) else { return false }
         return TemporaryPasteboard.shared.use(text,verify:{
             verify() && NSWorkspace.shared.frontmostApplication?.processIdentifier == id
         }) {
             for event in [down,up] {
                 event.flags = .maskCommand
                 event.setIntegerValueField(.eventSourceUserData,value:syntheticTag)
-                event.postToPid(id)
+                event.post(tap:.cghidEventTap)
             }
         }
     }
@@ -342,30 +432,32 @@ struct DropTarget {
 // Keep the original clipboard only for the duration of a single paste.
 // History is independent of this object and never reads the clipboard.
 final class TemporaryPasteboard {
-    static let shared = TemporaryPasteboard(.general)
+    static let shared = TemporaryPasteboard(.general,restoreDelay:0.65)
     private let board:NSPasteboard
+    private let restoreDelay:TimeInterval
     private var original:[NSPasteboardItem] = []
     private var mark:Int?
     private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
-    init(_ board:NSPasteboard) { self.board = board }
+    init(_ board:NSPasteboard,restoreDelay:TimeInterval = 0.65) {
+        self.board = board
+        self.restoreDelay = restoreDelay
+    }
 
     func use(_ text:String,verify:()->Bool,send:()->Void)->Bool {
         restore()
         let count = board.changeCount
         let old = board.pasteboardItems ?? []
-        if old.isEmpty && !(board.types ?? []).isEmpty { return false }
         var saved = [NSPasteboardItem]()
         var bytes = 0
         for item in old {
             let holder = NSPasteboardItem()
-            guard !item.types.isEmpty else { return false }
             for type in item.types {
-                guard let data = item.data(forType:type) else { return false }
-                bytes += data.count
+                guard let data = item.data(forType:type) else { continue }
                 // A single Retina screenshot can exceed 20 MiB before compression.
-                guard bytes <= 48 * 1024 * 1024, holder.setData(data,forType:type) else { return false }
+                guard bytes + data.count <= 48 * 1024 * 1024, holder.setData(data,forType:type) else { continue }
+                bytes += data.count
             }
-            saved.append(holder)
+            if !holder.types.isEmpty { saved.append(holder) }
         }
         let temp = NSPasteboardItem()
         guard temp.setString(text,forType:.string),temp.setData(Data(),forType:Self.transient),
@@ -380,7 +472,7 @@ final class TemporaryPasteboard {
         let current = board.changeCount
         mark = current
         send()
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.25) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline:.now()+restoreDelay) { [weak self] in
             if self?.mark == current { self?.restore() }
         }
         return true
