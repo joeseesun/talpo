@@ -258,6 +258,61 @@ fn run_llm_call(mut s: AppState, action: voco.services.AiAction, transcript: str
     }
 }
 
+fn dispatch_llm_async(mut s: AppState, session_id: i32, action: voco.services.AiAction, transcript: str, selection: str, app_ctx: str, fallback_text: str) needs { voco.bridge.VocoMac, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let pid = s.cfg.default_provider
+    if pid.starts_with("cli-") {
+        let ag_path = ""
+        for i in 0..s.agents.len() {
+            if s.agents[i].id == pid { ag_path = s.agents[i].path.clone(); break }
+        }
+        if ag_path.is_empty() {
+            s.agents = voco.agents.scan_agents(s.cfg)
+            for i in 0..s.agents.len() {
+                if s.agents[i].id == pid { ag_path = s.agents[i].path.clone(); break }
+            }
+        }
+        if ag_path.is_empty() {
+            voco.bridge.complete_ai_for_session(session_id, fallback_text, "未找到该 Agent 可执行文件")
+            return
+        }
+        let sys = voco.services.system_prompt_with_context(action, app_ctx)
+        let usr = voco.services.user_prompt_for(action, transcript, selection)
+        let prompt = "${sys}\n\n${usr}"
+        let ag_model = voco.config.effective_agent_model(s.cfg, pid)
+        let ag_effort = voco.config.effective_agent_effort(s.cfg, pid)
+        let args = voco.agents.build_prompt_args(pid, ag_model, ag_effort, prompt)
+        let args_json = voco.services.encode_json_str_array(args)
+        voco.bridge.ai_cli_async(session_id, ag_path, args_json, fallback_text, 25)
+        return
+    }
+    let proto = voco.config.effective_provider_protocol(s.cfg, pid)
+    let base = voco.config.effective_provider_base_url(s.cfg, pid)
+    let model = voco.config.effective_provider_model(s.cfg, pid)
+    let url = match voco.services.chat_endpoint(base, proto) {
+        .Ok(u) => u
+        .Err(err) => {
+            voco.bridge.complete_ai_for_session(session_id, fallback_text, err)
+            return
+        }
+    }
+    let key = resolve_llm_key(pid)
+    let preset = voco.presets.find_llm_preset(pid)
+    let needs_k = if preset is .Some(p) { p.needs_key } else { true }
+    if needs_k && key.is_empty() {
+        voco.bridge.complete_ai_for_session(session_id, fallback_text, "请先在「模型」中配置密钥")
+        return
+    }
+    let body = voco.services.build_llm_body_ctx(proto, model, action, transcript, selection, app_ctx)
+    let headers = if proto == "anthropic" {
+        "Content-Type: application/json\nx-api-key: ${key}\nanthropic-version: 2023-06-01"
+    } else if !key.is_empty() {
+        "Content-Type: application/json\nAuthorization: Bearer ${key}"
+    } else {
+        "Content-Type: application/json"
+    }
+    voco.bridge.ai_http_async(session_id, url, headers, body, proto, fallback_text, 20)
+}
+
 fn speak_with_current_tts(mut s: AppState, text: str, tag: str) needs { voco.bridge.VocoMac } {
     let eng_id = s.cfg.tts_engine
     let voice = s.cfg.tts_voice
@@ -406,21 +461,13 @@ fn handle_native_events(mut s: AppState) needs { voco.bridge.VocoMac, std.sys.En
             for i in 0..16_384u64 { if b_buf[i] == 0 { blen = i.to_i32(); break } }
             let tr = voco.bridge.buf_to_str(a_buf.view_of(), alen)
             let sel = voco.bridge.buf_to_str(b_buf.view_of(), blen)
-            let act: voco.services.AiAction = if int_v == 1 { .Polish } else if int_v == 2 { .Translate } else { .Rewrite }
+            let act_code = int_v & 0xF
+            let req_sid = int_v >> 4
+            let act: voco.services.AiAction = if act_code == 1 { .Polish } else if act_code == 2 { .Translate } else { .Rewrite }
             let from_selection = (act is .Rewrite) || sel == "__selected__"
+            let fb_txt = if from_selection { "" } else { tr.clone() }
             let app_ctx = if s.cfg.app_aware { read_frontmost_app_ctx() } else { "" }
-            match run_llm_call(mut s, act, tr, if sel == "__selected__" { "" } else { sel }, app_ctx) {
-                .Ok(out) => voco.bridge.with_cstr(out) { oc => voco.bridge.VocoMac.complete_ai(oc, c"") }
-                .Err(err) => {
-                    if from_selection {
-                        voco.bridge.with_cstr(err) { ec => voco.bridge.VocoMac.complete_ai(c"", ec) }
-                    } else {
-                        voco.bridge.with_cstr(tr) { tc =>
-                            voco.bridge.with_cstr(err) { ec => voco.bridge.VocoMac.complete_ai(tc, ec) }
-                        }
-                    }
-                }
-            }
+            dispatch_llm_async(mut s, req_sid, act, tr, if sel == "__selected__" { "" } else { sel }, app_ctx, fb_txt)
         } else if kind == voco.bridge.EV_DL_PROGRESS {
             let alen = 0i32
             for i in 0..256u64 { if a_buf[i] == 0 { alen = i.to_i32(); break } }

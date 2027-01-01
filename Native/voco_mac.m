@@ -740,6 +740,30 @@ static void voco_post_cmd_key(CGKeyCode key) {
     if (src) CFRelease(src);
 }
 
+static BOOL voco_post_clean_cmd_c(void) {
+    CGEventFlags phys = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState);
+    if ((phys & kCGEventFlagMaskControl) != 0) {
+        return NO;
+    }
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    CGEventRef down = CGEventCreateKeyboardEvent(src, 8, true); // C
+    CGEventRef up = CGEventCreateKeyboardEvent(src, 8, false);
+    BOOL posted = NO;
+    if (down && up) {
+        CGEventSetFlags(down, kCGEventFlagMaskCommand);
+        CGEventSetFlags(up, kCGEventFlagMaskCommand);
+        CGEventSetIntegerValueField(down, kCGEventSourceUserData, kVocoSyntheticTag);
+        CGEventSetIntegerValueField(up, kCGEventSourceUserData, kVocoSyntheticTag);
+        CGEventPost(kCGSessionEventTap, down);
+        CGEventPost(kCGSessionEventTap, up);
+        posted = YES;
+    }
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    if (src) CFRelease(src);
+    return posted;
+}
+
 static BOOL voco_try_direct_ax_insert(NSString *text, NSRunningApplication *front) {
     NSString *bid = front.bundleIdentifier ?: @"";
     if (![bid hasPrefix:@"com.apple."]) return NO;
@@ -758,6 +782,14 @@ static BOOL voco_try_direct_ax_insert(NSString *text, NSRunningApplication *fron
         if (CFGetTypeID(lenBeforeRef) == CFNumberGetTypeID()) lenBefore = [(__bridge NSNumber *)lenBeforeRef integerValue];
         CFRelease(lenBeforeRef);
     }
+    NSInteger selectedLenBefore = -1;
+    CFTypeRef selBeforeRef = NULL;
+    if (AXUIElementCopyAttributeValue(focused, CFSTR("AXSelectedText"), &selBeforeRef) == kAXErrorSuccess && selBeforeRef) {
+        if (CFGetTypeID(selBeforeRef) == CFStringGetTypeID()) {
+            selectedLenBefore = (NSInteger)[(__bridge NSString *)selBeforeRef length];
+        }
+        CFRelease(selBeforeRef);
+    }
     AXError err = AXUIElementSetAttributeValue(focused, CFSTR("AXSelectedText"), (__bridge CFStringRef)text);
     if (err != kAXErrorSuccess) { CFRelease(focused); return NO; }
     CFTypeRef lenAfterRef = NULL;
@@ -767,7 +799,10 @@ static BOOL voco_try_direct_ax_insert(NSString *text, NSRunningApplication *fron
         CFRelease(lenAfterRef);
     }
     CFRelease(focused);
-    if (lenBefore >= 0 && lenAfter >= 0 && lenAfter != lenBefore) return YES;
+    if (lenBefore >= 0 && lenAfter >= 0) {
+        if (lenAfter != lenBefore) return YES;
+        if (selectedLenBefore > 0 && lenAfter == lenBefore - selectedLenBefore + (NSInteger)text.length) return YES;
+    }
     return (text.length == 0);
 }
 
@@ -1117,6 +1152,41 @@ static NSData *voco_make_wav(NSData *pcm) {
     [d appendBytes:&dataLen length:4];
     [d appendData:pcm];
     return d;
+}
+
+// ---------------------------------------------------------------------------
+// Async AI Cancellation State
+// ---------------------------------------------------------------------------
+static NSLock *g_ai_lock = nil;
+static NSURLSession *g_ai_http_session = nil;
+static NSURLSessionDataTask *g_ai_http_task = nil;
+static NSTask *g_ai_cli_task = nil;
+static int32_t g_ai_active_sid = 0;
+
+static void voco_ensure_ai_lock(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        g_ai_lock = [[NSLock alloc] init];
+    });
+}
+
+static void voco_cancel_active_ai(void) {
+    voco_ensure_ai_lock();
+    NSURLSessionDataTask *httpTask = nil;
+    NSURLSession *httpSession = nil;
+    NSTask *cliTask = nil;
+    [g_ai_lock lock];
+    httpTask = g_ai_http_task;
+    httpSession = g_ai_http_session;
+    cliTask = g_ai_cli_task;
+    g_ai_http_task = nil;
+    g_ai_http_session = nil;
+    g_ai_cli_task = nil;
+    g_ai_active_sid = 0;
+    [g_ai_lock unlock];
+    if (httpTask) [httpTask cancel];
+    if (httpSession) [httpSession invalidateAndCancel];
+    if (cliTask && cliTask.isRunning) [cliTask terminate];
 }
 
 // ---------------------------------------------------------------------------
@@ -1633,7 +1703,7 @@ static void voco_restore_output_mute(VocoNative *s) {
                         CGPoint cur = curEv ? CGEventGetLocation(curEv) : loc;
                         if (curEv) CFRelease(curEv);
                         voco_diag(@"holdStart trigger=2");
-                        [s beginCaptureAt:cur trigger:2 btn:0 locked:NO allowCopy:NO];
+                        [s beginCaptureAt:cur trigger:2 btn:0 locked:NO allowCopy:YES];
                     }
                 }];
                 [[NSRunLoop mainRunLoop] addTimer:self.hotkeyTimer forMode:NSRunLoopCommonModes];
@@ -1666,7 +1736,7 @@ static void voco_restore_output_mute(VocoNative *s) {
         int64_t btn = CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber);
         BOOL match = (g_quick_button == 0 && (btn == 3 || btn == 4)) || (g_quick_button == 1 && btn == 2);
         if (!match || !g_enabled) return YES;
-        if (self.capturing || self.ready) { [self cancelSessionWithToast:@"已取消"]; return NO; }
+        if (self.capturing || self.finishing || self.ready) { [self cancelSessionWithToast:@"已取消"]; return NO; }
         [self beginCaptureAt:loc trigger:1 btn:(uint32_t)btn locked:NO allowCopy:YES];
         return NO;
     }
@@ -1713,7 +1783,7 @@ static void voco_restore_output_mute(VocoNative *s) {
                 VocoNative *s = ws;
                 if (s && s.holdActive && CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, kCGMouseButtonLeft)) {
                     [s disarmHold];
-                    [s beginCaptureAt:s.holdOrigin trigger:0 btn:0 locked:NO allowCopy:NO];
+                    [s beginCaptureAt:s.holdOrigin trigger:0 btn:0 locked:NO allowCopy:YES];
                 }
             }];
             self.ringTimer = [NSTimer scheduledTimerWithTimeInterval:1.0/30.0 repeats:YES block:^(NSTimer * _Nonnull t) {
@@ -1842,7 +1912,7 @@ static void voco_restore_output_mute(VocoNative *s) {
         }
         [self disarmHold];
         BOOL isEsc = (type == kCGEventKeyDown && CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) == 53);
-        if ((self.capturing || self.ready) && (isEsc || type == kCGEventRightMouseDown)) {
+        if ((self.capturing || self.finishing || self.ready) && (isEsc || type == kCGEventRightMouseDown)) {
             [self cancelSessionWithToast:isEsc ? @"已取消" : nil];
             return !isEsc;
         }
@@ -1949,6 +2019,91 @@ static void voco_restore_output_mute(VocoNative *s) {
     }
 }
 
+- (void)dispatchAiRequestCode:(int32_t)code
+                         text:(NSString *)text
+                    selection:(NSString *)sel
+                     hudTitle:(NSString *)title
+                      hudBody:(NSString *)body
+                       accent:(NSColor *)accent
+                          tag:(NSString *)tag {
+    if (self.sessionId == 0) self.sessionId = 1;
+    NSUInteger sid = self.sessionId;
+    int32_t packedSid = (int32_t)(sid & 0x07FFFFFF);
+    int32_t packedVal = (packedSid << 4) | (code & 0xF);
+    self.capturing = NO;
+    self.finishing = YES;
+    self.ready = NO;
+    [self.hud showMode:VocoBubbleFinish title:title body:body accent:accent];
+    voco_diag([NSString stringWithFormat:@"AI_REQUEST sid=%d tag=%@ code=%d textLen=%lu selLen=%lu",
+               packedSid, tag ?: @"", code, (unsigned long)text.length, (unsigned long)sel.length]);
+    voco_push_event(VOCO_EV_AI_REQUEST, (text ?: @"").UTF8String, (sel ?: @"").UTF8String, packedVal);
+
+    BOOL fromSelection = (code == 3) || [sel isEqualToString:@"__selected__"];
+    NSString *origText = [text copy];
+    __weak VocoNative *ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        VocoNative *s = ws;
+        if (!s || s.sessionId != sid || !s.finishing) return;
+        voco_diag([NSString stringWithFormat:@"AI_TIMEOUT sid=%d fromSel=%d", packedSid, fromSelection]);
+        voco_cancel_active_ai();
+        if (fromSelection) {
+            [s cancelSessionWithToast:@"AI 处理超时"];
+        } else {
+            [s deliverFinalText:origText fallback:@"AI 超时，已使用原文"];
+        }
+    });
+}
+
+- (void)probeSelectionByCopyForSession:(NSUInteger)sid
+                         waitModifiers:(BOOL)waitMods
+                            completion:(void (^)(NSString * _Nullable selected))completion {
+    [self runCopyProbeForSession:sid waitRemaining:(waitMods ? 7 : 0) completion:completion];
+}
+
+- (void)runCopyProbeForSession:(NSUInteger)sid
+                 waitRemaining:(int)remaining
+                    completion:(void (^)(NSString * _Nullable selected))completion {
+    if (self.sessionId != sid) return;
+    CGEventFlags phys = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState);
+    CGEventFlags blocking = kCGEventFlagMaskAlternate | kCGEventFlagMaskControl | kCGEventFlagMaskShift;
+    if (remaining > 0 && (phys & blocking) != 0) {
+        __weak VocoNative *ws = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.025 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            VocoNative *s = ws;
+            if (!s || s.sessionId != sid) return;
+            [s runCopyProbeForSession:sid waitRemaining:remaining - 1 completion:completion];
+        });
+        return;
+    }
+    if ((phys & kCGEventFlagMaskControl) != 0) {
+        if (completion) completion(nil);
+        return;
+    }
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    NSArray *saved = voco_pb_snapshot(pb);
+    NSInteger before = pb.changeCount;
+    if (!voco_post_clean_cmd_c()) {
+        if (completion) completion(nil);
+        return;
+    }
+    __weak VocoNative *ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.11 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSInteger after = pb.changeCount;
+        NSString *raw = nil;
+        if (after != before) {
+            raw = [[pb stringForType:NSPasteboardTypeString] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            voco_pb_restore(saved, pb, after);
+        }
+        VocoNative *s = ws;
+        if (!s || s.sessionId != sid) return;
+        if (raw.length > 0 && raw.length <= 8000) {
+            if (completion) completion(raw);
+        } else {
+            if (completion) completion(nil);
+        }
+    });
+}
+
 - (void)triggerQuickTranslateAt:(NSPoint)origin {
     if (!voco_has_ax_permission()) {
         self.directTranslateMode = YES;
@@ -1962,46 +2117,31 @@ static void voco_restore_output_mute(VocoNative *s) {
         NSString *sel = voco_selected_text_ax(front.processIdentifier);
         if (sel.length > 0) {
             self.sessionId += 1;
-            self.capturing = NO;
-            self.finishing = YES;
-            self.ready = NO;
             self.pendingSelection = sel;
             self.pendingFlick = @"translate";
             voco_haptic(NSHapticFeedbackPatternGeneric);
             voco_play_cue(@"Tink", 0.18f);
-            voco_diag([NSString stringWithFormat:@"AI_REQUEST quickTrAX selLen=%lu", (unsigned long)sel.length]);
-            [self.hud showMode:VocoBubbleFinish title:@"翻译中…" body:sel accent:voco_hex(0x38BDF8, 1.0)];
-            voco_push_event(VOCO_EV_AI_REQUEST, sel.UTF8String, "__selected__", 2);
+            [self dispatchAiRequestCode:2 text:sel selection:@"__selected__" hudTitle:@"翻译中…" hudBody:sel accent:voco_hex(0x38BDF8, 1.0) tag:@"quickTrAX"];
             return;
         }
-        NSPasteboard *pb = [NSPasteboard generalPasteboard];
-        NSArray *saved = voco_pb_snapshot(pb);
-        NSInteger before = pb.changeCount;
         self.sessionId += 1;
         NSUInteger sid = self.sessionId;
-        voco_post_cmd_key(8); // C
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.09 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (self.sessionId != sid || self.capturing || self.finishing) return;
-            NSInteger after = pb.changeCount;
-            if (after != before) {
-                NSString *raw = [[pb stringForType:NSPasteboardTypeString] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                voco_pb_restore(saved, pb, after);
-                if (raw.length > 0 && raw.length <= 8000) {
-                    self.finishing = YES;
-                    self.pendingSelection = raw;
-                    self.pendingFlick = @"translate";
-                    voco_haptic(NSHapticFeedbackPatternGeneric);
-                    voco_play_cue(@"Tink", 0.18f);
-                    voco_diag([NSString stringWithFormat:@"AI_REQUEST quickTrCopy selLen=%lu", (unsigned long)raw.length]);
-                    [self.hud showMode:VocoBubbleFinish title:@"翻译中…" body:raw accent:voco_hex(0x38BDF8, 1.0)];
-                    voco_push_event(VOCO_EV_AI_REQUEST, raw.UTF8String, "__selected__", 2);
-                    return;
-                }
+        __weak VocoNative *ws = self;
+        [self probeSelectionByCopyForSession:sid waitModifiers:YES completion:^(NSString * _Nullable copied) {
+            VocoNative *s = ws;
+            if (!s || s.sessionId != sid || s.capturing || s.finishing) return;
+            if (copied.length > 0) {
+                s.pendingSelection = copied;
+                s.pendingFlick = @"translate";
+                voco_haptic(NSHapticFeedbackPatternGeneric);
+                voco_play_cue(@"Tink", 0.18f);
+                [s dispatchAiRequestCode:2 text:copied selection:@"__selected__" hudTitle:@"翻译中…" hudBody:copied accent:voco_hex(0x38BDF8, 1.0) tag:@"quickTrCopy"];
+                return;
             }
-            self.directTranslateMode = YES;
-            [self beginCaptureAt:origin trigger:2 btn:0 locked:YES allowCopy:NO];
-            self.pendingFlick = @"translate";
-        });
+            s.directTranslateMode = YES;
+            [s beginCaptureAt:origin trigger:2 btn:0 locked:YES allowCopy:NO];
+            s.pendingFlick = @"translate";
+        }];
         return;
     }
     self.directTranslateMode = YES;
@@ -2058,24 +2198,14 @@ static void voco_restore_output_mute(VocoNative *s) {
                 self.pendingSelection = sel;
                 voco_diag([NSString stringWithFormat:@"beginCapture axSelLen=%lu trigger=%d", (unsigned long)sel.length, trigger]);
             } else if (allowCopy) {
-                // Lightweight Cmd+C probe only when AXSelectedText is empty
-                NSPasteboard *pb = [NSPasteboard generalPasteboard];
-                NSArray *saved = voco_pb_snapshot(pb);
-                NSInteger before = pb.changeCount;
-                voco_post_cmd_key(8); // C
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.09 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    if (self.sessionId != sid || !self.capturing || self.finishing) return;
-                    NSInteger after = pb.changeCount;
-                    if (after != before) {
-                        NSString *raw = [[pb stringForType:NSPasteboardTypeString] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                        voco_pb_restore(saved, pb, after);
-                        if (raw.length > 0 && raw.length <= 8000) {
-                            self.pendingSelection = raw;
-                            voco_diag([NSString stringWithFormat:@"beginCapture copySelLen=%lu trigger=%d", (unsigned long)raw.length, trigger]);
-                            [self.hud showMode:VocoBubbleRecord title:@"已选中 · 说话改写或 →翻译" body:self.liveText accent:voco_hex(0x818CF8, 1.0)];
-                        }
-                    }
-                });
+                __weak VocoNative *ws = self;
+                [self probeSelectionByCopyForSession:sid waitModifiers:NO completion:^(NSString * _Nullable raw) {
+                    VocoNative *s = ws;
+                    if (!s || s.sessionId != sid || !s.capturing || s.finishing || raw.length == 0) return;
+                    s.pendingSelection = raw;
+                    voco_diag([NSString stringWithFormat:@"beginCapture copySelLen=%lu trigger=%d", (unsigned long)raw.length, trigger]);
+                    [s.hud showMode:VocoBubbleRecord title:@"已选中 · 说话改写或 →翻译" body:s.liveText accent:voco_hex(0x818CF8, 1.0)];
+                }];
             }
         }
     }
@@ -2219,9 +2349,7 @@ static void voco_restore_output_mute(VocoNative *s) {
         pcm.length < 16000 && self.liveText.length == 0) {
         int32_t code = [flickAct isEqualToString:@"polish"] ? 1 : 2;
         NSString *hudTitle = code == 1 ? @"润色中…" : @"翻译中…";
-        voco_diag([NSString stringWithFormat:@"AI_REQUEST zeroSpeech code=%d selLen=%lu", code, (unsigned long)self.pendingSelection.length]);
-        [self.hud showMode:VocoBubbleFinish title:hudTitle body:self.pendingSelection accent:voco_flick_color(flickAct)];
-        voco_push_event(VOCO_EV_AI_REQUEST, self.pendingSelection.UTF8String, "__selected__", code);
+        [self dispatchAiRequestCode:code text:self.pendingSelection selection:@"__selected__" hudTitle:hudTitle hudBody:self.pendingSelection accent:voco_flick_color(flickAct) tag:@"zeroSpeech"];
         return;
     }
 
@@ -2321,21 +2449,15 @@ static void voco_restore_output_mute(VocoNative *s) {
     NSString *act = self.pendingFlick ?: @"";
     if (self.pendingSelection.length > 0) {
         if ([act isEqualToString:@"translate"]) {
-            voco_diag([NSString stringWithFormat:@"AI_REQUEST selTranslate selLen=%lu", (unsigned long)self.pendingSelection.length]);
-            [self.hud showMode:VocoBubbleFinish title:@"翻译中…" body:self.pendingSelection accent:voco_flick_color(act)];
-            voco_push_event(VOCO_EV_AI_REQUEST, self.pendingSelection.UTF8String, "__selected__", 2);
+            [self dispatchAiRequestCode:2 text:self.pendingSelection selection:@"__selected__" hudTitle:@"翻译中…" hudBody:self.pendingSelection accent:voco_flick_color(act) tag:@"selTranslate"];
             return;
         }
         if ([act isEqualToString:@"polish"]) {
-            voco_diag([NSString stringWithFormat:@"AI_REQUEST selPolish selLen=%lu", (unsigned long)self.pendingSelection.length]);
-            [self.hud showMode:VocoBubbleFinish title:@"润色中…" body:self.pendingSelection accent:voco_flick_color(act)];
-            voco_push_event(VOCO_EV_AI_REQUEST, self.pendingSelection.UTF8String, "__selected__", 1);
+            [self dispatchAiRequestCode:1 text:self.pendingSelection selection:@"__selected__" hudTitle:@"润色中…" hudBody:self.pendingSelection accent:voco_flick_color(act) tag:@"selPolish"];
             return;
         }
         if (clean.length > 0) {
-            voco_diag([NSString stringWithFormat:@"AI_REQUEST selRewrite instrLen=%lu selLen=%lu", (unsigned long)clean.length, (unsigned long)self.pendingSelection.length]);
-            [self.hud showMode:VocoBubbleFinish title:@"改写中…" body:clean accent:voco_hex(0x818CF8, 1.0)];
-            voco_push_event(VOCO_EV_AI_REQUEST, clean.UTF8String, self.pendingSelection.UTF8String, 3);
+            [self dispatchAiRequestCode:3 text:clean selection:self.pendingSelection hudTitle:@"改写中…" hudBody:clean accent:voco_hex(0x818CF8, 1.0) tag:@"selRewrite"];
             return;
         }
         [self cancelSessionWithToast:fb ?: @"请说出指令或右滑翻译"];
@@ -2346,15 +2468,11 @@ static void voco_restore_output_mute(VocoNative *s) {
         return;
     }
     if ([act isEqualToString:@"polish"]) {
-        voco_diag([NSString stringWithFormat:@"AI_REQUEST polish len=%lu", (unsigned long)clean.length]);
-        [self.hud showMode:VocoBubbleFinish title:@"润色中…" body:clean accent:voco_flick_color(act)];
-        voco_push_event(VOCO_EV_AI_REQUEST, clean.UTF8String, "", 1);
+        [self dispatchAiRequestCode:1 text:clean selection:@"" hudTitle:@"润色中…" hudBody:clean accent:voco_flick_color(act) tag:@"polish"];
         return;
     }
     if ([act isEqualToString:@"translate"]) {
-        voco_diag([NSString stringWithFormat:@"AI_REQUEST translate len=%lu", (unsigned long)clean.length]);
-        [self.hud showMode:VocoBubbleFinish title:@"翻译中…" body:clean accent:voco_flick_color(act)];
-        voco_push_event(VOCO_EV_AI_REQUEST, clean.UTF8String, "", 2);
+        [self dispatchAiRequestCode:2 text:clean selection:@"" hudTitle:@"翻译中…" hudBody:clean accent:voco_flick_color(act) tag:@"translate"];
         return;
     }
     [self deliverFinalText:clean fallback:fb];
@@ -2408,6 +2526,7 @@ static void voco_restore_output_mute(VocoNative *s) {
 
 - (void)cancelSessionWithToast:(NSString *)msg {
     self.sessionId += 1;
+    voco_cancel_active_ai();
     [self disarmHold];
     [self.hotkeyTimer invalidate]; self.hotkeyTimer = nil;
     self.hotkeyDown = NO;
@@ -2602,16 +2721,354 @@ void voco_sync_history_json(const char *json_lines) {
     g_history_items = arr;
 }
 
-void voco_complete_ai(const char *text, const char *fallback_err) {
+void voco_complete_ai_for_session(int32_t session_id, const char *text, const char *fallback_err) {
     NSString *t = (text && text[0]) ? [NSString stringWithUTF8String:text] : nil;
     NSString *fb = (fallback_err && fallback_err[0]) ? [NSString stringWithUTF8String:fallback_err] : nil;
-    voco_diag([NSString stringWithFormat:@"AI_COMPLETE outLen=%lu err=%@", (unsigned long)t.length, fb ?: @"ok"]);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!g_native) return;
+        int32_t curSid = (int32_t)(g_native.sessionId & 0x07FFFFFF);
+        if (!g_native.finishing || (session_id > 0 && (session_id & 0x07FFFFFF) != curSid)) {
+            voco_diag([NSString stringWithFormat:@"AI_COMPLETE_STALE reqSid=%d curSid=%d finishing=%d outLen=%lu err=%@",
+                       session_id, curSid, g_native.finishing, (unsigned long)t.length, fb ?: @"ok"]);
+            return;
+        }
+        voco_ensure_ai_lock();
+        [g_ai_lock lock];
+        if (g_ai_active_sid == session_id || session_id == 0) {
+            g_ai_http_task = nil;
+            g_ai_http_session = nil;
+            g_ai_cli_task = nil;
+            g_ai_active_sid = 0;
+        }
+        [g_ai_lock unlock];
+        voco_diag([NSString stringWithFormat:@"AI_COMPLETE sid=%d outLen=%lu err=%@", session_id, (unsigned long)t.length, fb ?: @"ok"]);
         if (t.length == 0 && fb.length > 0) {
             [g_native cancelSessionWithToast:fb];
         } else {
             [g_native deliverFinalText:t fallback:fb];
+        }
+    });
+}
+
+void voco_complete_ai(const char *text, const char *fallback_err) {
+    voco_complete_ai_for_session(0, text, fallback_err);
+}
+
+static NSString *voco_extract_ai_reply(NSInteger status, NSData *data, NSString *proto, NSString **outErr) {
+    NSString *jsonErrMsg = nil;
+    id parsed = nil;
+    if (data.length > 0) {
+        parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([parsed isKindOfClass:[NSDictionary class]]) {
+            id errObj = parsed[@"error"];
+            if ([errObj isKindOfClass:[NSDictionary class]] && [errObj[@"message"] isKindOfClass:[NSString class]]) {
+                jsonErrMsg = [(NSString *)errObj[@"message"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            }
+        }
+    }
+    BOOL isAnt = [proto isEqualToString:@"anthropic"];
+    if (status == 401 || status == 403) {
+        if (outErr) *outErr = isAnt ? @"Claude 密钥无效" : @"密钥无效或无权限";
+        return nil;
+    }
+    if (status == 402) {
+        if (outErr) *outErr = @"账户余额不足";
+        return nil;
+    }
+    if (status == 429) {
+        if (outErr) *outErr = @"请求过于频繁";
+        return nil;
+    }
+    if (status != 200) {
+        if (outErr) {
+            if (jsonErrMsg.length > 0) {
+                NSString *shortMsg = jsonErrMsg.length > 60 ? [[jsonErrMsg substringToIndex:60] stringByAppendingString:@"…"] : jsonErrMsg;
+                *outErr = [NSString stringWithFormat:@"%ld: %@", (long)status, shortMsg];
+            } else {
+                *outErr = isAnt ? [NSString stringWithFormat:@"Claude 服务不可用 (%ld)", (long)status]
+                                : [NSString stringWithFormat:@"服务不可用 (%ld)", (long)status];
+            }
+        }
+        return nil;
+    }
+    if (![parsed isKindOfClass:[NSDictionary class]]) {
+        if (outErr) *outErr = isAnt ? @"无法解析 Claude 返回" : @"无法解析模型返回";
+        return nil;
+    }
+    NSString *text = nil;
+    if (isAnt) {
+        id content = parsed[@"content"];
+        if ([content isKindOfClass:[NSArray class]]) {
+            for (id blk in (NSArray *)content) {
+                if ([blk isKindOfClass:[NSDictionary class]] && [blk[@"text"] isKindOfClass:[NSString class]]) {
+                    text = blk[@"text"];
+                    break;
+                }
+            }
+        }
+    } else {
+        id choices = parsed[@"choices"];
+        if ([choices isKindOfClass:[NSArray class]] && [(NSArray *)choices count] > 0) {
+            id first = choices[0];
+            if ([first isKindOfClass:[NSDictionary class]]) {
+                id msg = first[@"message"];
+                if ([msg isKindOfClass:[NSDictionary class]] && [msg[@"content"] isKindOfClass:[NSString class]]) {
+                    text = msg[@"content"];
+                }
+            }
+        }
+    }
+    NSString *trimmed = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0) {
+        if (outErr) *outErr = @"返回内容为空";
+        return nil;
+    }
+    return trimmed;
+}
+
+@interface VocoNoRedirect : NSObject <NSURLSessionTaskDelegate>
+@end
+@implementation VocoNoRedirect
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request
+ completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    (void)session; (void)task; (void)response; (void)request;
+    completionHandler(nil);
+}
+@end
+
+static NSURLSessionConfiguration *voco_ephemeral_config(int32_t timeout_sec) {
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.URLCache = nil;
+    cfg.HTTPCookieStorage = nil;
+    cfg.URLCredentialStorage = nil;
+    cfg.timeoutIntervalForRequest = timeout_sec > 0 ? timeout_sec : 15;
+    cfg.timeoutIntervalForResource = (timeout_sec > 0 ? timeout_sec : 15) + 5;
+    if (g_proxy_url.length > 0) {
+        NSURL *pu = [NSURL URLWithString:g_proxy_url];
+        if (pu.host.length > 0) {
+            NSNumber *port = pu.port ?: @7890;
+            cfg.connectionProxyDictionary = @{
+                @"HTTPEnable": @1, @"HTTPProxy": pu.host, @"HTTPPort": port,
+                @"HTTPSEnable": @1, @"HTTPSProxy": pu.host, @"HTTPSPort": port,
+            };
+        }
+    }
+    return cfg;
+}
+
+void voco_ai_http_async(
+    int32_t session_id,
+    const char *url,
+    const char *headers_nl,
+    const char *body,
+    const char *proto,
+    const char *fallback_text,
+    int32_t timeout_sec
+) {
+    NSString *urlStr = url ? [NSString stringWithUTF8String:url] : @"";
+    NSString *hdrStr = headers_nl ? [NSString stringWithUTF8String:headers_nl] : @"";
+    NSString *bodyStr = body ? [NSString stringWithUTF8String:body] : @"";
+    NSString *protoStr = proto ? [NSString stringWithUTF8String:proto] : @"openai";
+    NSString *fbStr = fallback_text ? [NSString stringWithUTF8String:fallback_text] : @"";
+    int32_t tsec = timeout_sec > 0 ? timeout_sec : 20;
+
+    NSURL *nsurl = [NSURL URLWithString:urlStr];
+    if (!nsurl) {
+        voco_complete_ai_for_session(session_id, fbStr.UTF8String, "接口地址无效");
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:nsurl];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = tsec;
+    if (hdrStr.length > 0) {
+        for (NSString *line in [hdrStr componentsSeparatedByString:@"\n"]) {
+            NSRange colon = [line rangeOfString:@":"];
+            if (colon.location == NSNotFound) continue;
+            NSString *k = [[line substringToIndex:colon.location] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            NSString *v = [[line substringFromIndex:colon.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if (k.length > 0) [req setValue:v forHTTPHeaderField:k];
+        }
+    }
+    if (bodyStr.length > 0) {
+        req.HTTPBody = [bodyStr dataUsingEncoding:NSUTF8StringEncoding];
+    }
+
+    voco_cancel_active_ai();
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:voco_ephemeral_config(tsec)
+                                                          delegate:[[VocoNoRedirect alloc] init]
+                                                     delegateQueue:nil];
+    NSURLSessionDataTask *task = [session dataTaskWithRequest:req completionHandler:^(NSData * _Nullable d, NSURLResponse * _Nullable r, NSError * _Nullable e) {
+        NSInteger status = [r isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+        [session finishTasksAndInvalidate];
+        if (e && e.code == NSURLErrorCancelled) {
+            voco_diag([NSString stringWithFormat:@"AI_HTTP_CANCELLED sid=%d", session_id]);
+            return;
+        }
+        voco_ensure_ai_lock();
+        [g_ai_lock lock];
+        if (g_ai_active_sid == session_id) {
+            g_ai_http_task = nil;
+            g_ai_http_session = nil;
+            g_ai_active_sid = 0;
+        }
+        [g_ai_lock unlock];
+        if (e) {
+            NSString *msg = (e.code == NSURLErrorTimedOut) ? @"AI 请求超时" : (e.localizedDescription ?: @"网络请求失败");
+            voco_diag([NSString stringWithFormat:@"AI_HTTP_ERR sid=%d code=%ld err=%@", session_id, (long)e.code, msg]);
+            voco_complete_ai_for_session(session_id, fbStr.UTF8String, msg.UTF8String);
+            return;
+        }
+        NSString *parseErr = nil;
+        NSString *reply = voco_extract_ai_reply(status, d, protoStr, &parseErr);
+        if (reply.length > 0) {
+            voco_complete_ai_for_session(session_id, reply.UTF8String, NULL);
+        } else {
+            voco_diag([NSString stringWithFormat:@"AI_HTTP_FAIL sid=%d status=%ld err=%@", session_id, (long)status, parseErr ?: @"unknown"]);
+            voco_complete_ai_for_session(session_id, fbStr.UTF8String, (parseErr ?: @"请求失败").UTF8String);
+        }
+    }];
+    voco_ensure_ai_lock();
+    [g_ai_lock lock];
+    g_ai_http_session = session;
+    g_ai_http_task = task;
+    g_ai_active_sid = session_id;
+    [g_ai_lock unlock];
+    voco_diag([NSString stringWithFormat:@"AI_HTTP_START sid=%d proto=%@ bodyLen=%lu", session_id, protoStr, (unsigned long)bodyStr.length]);
+    [task resume];
+}
+
+void voco_ai_cli_async(
+    int32_t session_id,
+    const char *exe_path,
+    const char *args_json,
+    const char *fallback_text,
+    int32_t timeout_sec
+) {
+    NSString *exe = exe_path ? [NSString stringWithUTF8String:exe_path] : @"";
+    NSString *aj = args_json ? [NSString stringWithUTF8String:args_json] : @"[]";
+    NSString *fb = fallback_text ? [NSString stringWithUTF8String:fallback_text] : @"";
+    int32_t tsec = timeout_sec > 0 ? timeout_sec : 25;
+
+    if (exe.length == 0 || ![[NSFileManager defaultManager] isExecutableFileAtPath:exe]) {
+        voco_complete_ai_for_session(session_id, fb.UTF8String, "未找到该 Agent 可执行文件");
+        return;
+    }
+    NSData *ajData = [aj dataUsingEncoding:NSUTF8StringEncoding];
+    id parsedArgs = ajData ? [NSJSONSerialization JSONObjectWithData:ajData options:0 error:nil] : nil;
+    if (![parsedArgs isKindOfClass:[NSArray class]]) {
+        voco_complete_ai_for_session(session_id, fb.UTF8String, "Agent 参数解析失败");
+        return;
+    }
+    NSMutableArray<NSString *> *args = [NSMutableArray array];
+    for (id item in (NSArray *)parsedArgs) {
+        if ([item isKindOfClass:[NSString class]]) [args addObject:item];
+    }
+
+    voco_cancel_active_ai();
+    static dispatch_queue_t g_ai_cli_queue = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_USER_INITIATED, 0);
+        g_ai_cli_queue = dispatch_queue_create("ai.qiaomu.voco.ai_cli", attr);
+    });
+
+    dispatch_async(g_ai_cli_queue, ^{
+        NSTask *task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:exe];
+        task.arguments = args;
+        NSMutableDictionary<NSString *, NSString *> *env = [[NSProcessInfo processInfo].environment mutableCopy] ?: [NSMutableDictionary dictionary];
+        NSString *home = NSHomeDirectory();
+        NSArray<NSString *> *extraDirs = @[
+            @"/opt/homebrew/bin",
+            @"/usr/local/bin",
+            [home stringByAppendingPathComponent:@".local/bin"],
+            [home stringByAppendingPathComponent:@".npm-global/bin"],
+            [home stringByAppendingPathComponent:@".cargo/bin"],
+            [home stringByAppendingPathComponent:@".bun/bin"],
+            [home stringByAppendingPathComponent:@".volta/bin"],
+            [home stringByAppendingPathComponent:@".nvm/current/bin"],
+        ];
+        NSString *curPath = env[@"PATH"] ?: @"/usr/bin:/bin:/usr/sbin:/sbin";
+        env[@"PATH"] = [NSString stringWithFormat:@"%@:%@", [extraDirs componentsJoinedByString:@":"], curPath];
+        task.environment = env;
+
+        NSPipe *outPipe = [NSPipe pipe];
+        NSPipe *errPipe = [NSPipe pipe];
+        task.standardOutput = outPipe;
+        task.standardError = errPipe;
+
+        dispatch_semaphore_t doneSem = dispatch_semaphore_create(0);
+        task.terminationHandler = ^(NSTask * _Nonnull t) {
+            (void)t;
+            dispatch_semaphore_signal(doneSem);
+        };
+
+        voco_ensure_ai_lock();
+        [g_ai_lock lock];
+        g_ai_cli_task = task;
+        g_ai_active_sid = session_id;
+        [g_ai_lock unlock];
+
+        NSError *launchErr = nil;
+        if (![task launchAndReturnError:&launchErr]) {
+            [g_ai_lock lock];
+            if (g_ai_active_sid == session_id) {
+                g_ai_cli_task = nil;
+                g_ai_active_sid = 0;
+            }
+            [g_ai_lock unlock];
+            voco_complete_ai_for_session(session_id, fb.UTF8String, "调用 Agent 进程失败");
+            return;
+        }
+        voco_diag([NSString stringWithFormat:@"AI_CLI_START sid=%d exe=%@", session_id, exe.lastPathComponent]);
+
+        __block NSData *outData = nil;
+        __block NSData *errData = nil;
+        dispatch_group_t grp = dispatch_group_create();
+        dispatch_group_async(grp, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            outData = [outPipe.fileHandleForReading readDataToEndOfFile];
+        });
+        dispatch_group_async(grp, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            errData = [errPipe.fileHandleForReading readDataToEndOfFile];
+        });
+
+        long waitRc = dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)tsec * NSEC_PER_SEC));
+        BOOL timedOut = (waitRc != 0);
+        if (timedOut && task.isRunning) {
+            [task terminate];
+            dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)));
+        }
+        dispatch_group_wait(grp, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)));
+
+        BOOL stillActive = NO;
+        [g_ai_lock lock];
+        if (g_ai_active_sid == session_id && g_ai_cli_task == task) {
+            stillActive = YES;
+            g_ai_cli_task = nil;
+            g_ai_active_sid = 0;
+        }
+        [g_ai_lock unlock];
+
+        if (!stillActive) {
+            voco_diag([NSString stringWithFormat:@"AI_CLI_CANCELLED sid=%d", session_id]);
+            return;
+        }
+        if (timedOut) {
+            voco_diag([NSString stringWithFormat:@"AI_CLI_TIMEOUT sid=%d", session_id]);
+            voco_complete_ai_for_session(session_id, fb.UTF8String, "Agent 处理超时");
+            return;
+        }
+        NSString *outStr = outData.length > 0 ? [[[NSString alloc] initWithData:outData encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+        if (outStr.length > 0) {
+            voco_complete_ai_for_session(session_id, outStr.UTF8String, NULL);
+        } else {
+            NSString *errStr = errData.length > 0 ? [[[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+            NSString *firstLine = [[errStr componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] firstObject] ?: @"";
+            NSString *shortErr = firstLine.length > 80 ? [[firstLine substringToIndex:80] stringByAppendingString:@"…"] : firstLine;
+            voco_diag([NSString stringWithFormat:@"AI_CLI_EMPTY sid=%d status=%d err=%@", session_id, task.terminationStatus, shortErr]);
+            voco_complete_ai_for_session(session_id, fb.UTF8String, (shortErr.length > 0 ? shortErr : @"Agent 返回为空").UTF8String);
         }
     });
 }
@@ -2772,38 +3229,6 @@ int32_t voco_keychain_has(const char *account) {
 }
 
 // ---- HTTP / HTTPS Client ----
-@interface VocoNoRedirect : NSObject <NSURLSessionTaskDelegate>
-@end
-@implementation VocoNoRedirect
-- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
-willPerformHTTPRedirection:(NSHTTPURLResponse *)response
-        newRequest:(NSURLRequest *)request
- completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
-    (void)session; (void)task; (void)response; (void)request;
-    completionHandler(nil);
-}
-@end
-
-static NSURLSessionConfiguration *voco_ephemeral_config(int32_t timeout_sec) {
-    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    cfg.URLCache = nil;
-    cfg.HTTPCookieStorage = nil;
-    cfg.URLCredentialStorage = nil;
-    cfg.timeoutIntervalForRequest = timeout_sec > 0 ? timeout_sec : 15;
-    cfg.timeoutIntervalForResource = (timeout_sec > 0 ? timeout_sec : 15) + 5;
-    if (g_proxy_url.length > 0) {
-        NSURL *pu = [NSURL URLWithString:g_proxy_url];
-        if (pu.host.length > 0) {
-            NSNumber *port = pu.port ?: @7890;
-            cfg.connectionProxyDictionary = @{
-                @"HTTPEnable": @1, @"HTTPProxy": pu.host, @"HTTPPort": port,
-                @"HTTPSEnable": @1, @"HTTPSProxy": pu.host, @"HTTPSPort": port,
-            };
-        }
-    }
-    return cfg;
-}
-
 int32_t voco_http_request(
     const char *method,
     const char *url,
@@ -2843,7 +3268,9 @@ int32_t voco_http_request(
     __block NSInteger status = 0;
     __block BOOL reqDone = NO;
     NSURLSessionDataTask *task = [session dataTaskWithRequest:req completionHandler:^(NSData * _Nullable d, NSURLResponse * _Nullable r, NSError * _Nullable e) {
-        (void)e;
+        if (e) {
+            voco_diag([NSString stringWithFormat:@"HTTP_ERR url=%@ code=%ld err=%@", nsurl.host ?: @"", (long)e.code, e.localizedDescription ?: @""]);
+        }
         respData = d;
         if ([r isKindOfClass:[NSHTTPURLResponse class]]) status = ((NSHTTPURLResponse *)r).statusCode;
         reqDone = YES;

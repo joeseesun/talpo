@@ -79,6 +79,23 @@ void voco_sync_history_json(const char *json_lines);
 // Event queue (Blood polls on tick)
 int32_t voco_poll_event(char *out_a, int32_t cap_a, char *out_b, int32_t cap_b, int32_t *out_int);
 void voco_complete_ai(const char *text, const char *fallback_err);
+void voco_complete_ai_for_session(int32_t session_id, const char *text, const char *fallback_err);
+void voco_ai_http_async(
+    int32_t session_id,
+    const char *url,
+    const char *headers_nl,
+    const char *body,
+    const char *proto,
+    const char *fallback_text,
+    int32_t timeout_sec
+);
+void voco_ai_cli_async(
+    int32_t session_id,
+    const char *exe_path,
+    const char *args_json,
+    const char *fallback_text,
+    int32_t timeout_sec
+);
 void voco_complete_cloud_asr(const char *text, const char *fallback_err);
 void voco_get_last_wav(uint8_t *out_buf, int32_t cap, int32_t *out_len);
 int32_t voco_has_last_wav(void);

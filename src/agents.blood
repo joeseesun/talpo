@@ -69,8 +69,25 @@ fn clean_version(raw: str) -> str {
         let paren = line.find("(")?
         line[0..paren].trim()
     } catch { NotFound {} => line }
-    if trimmed.len() > 28 {
-        "${trimmed[0..28]}…"
+    let chars = 0u64
+    let i = 0u64
+    let n = trimmed.len()
+    let cut = n
+    while (i < n) {
+        if chars == 28 {
+            cut = i
+            break
+        }
+        let b = trimmed.byte(i)
+        let step = if (b & 0x80) == 0 { 1u64 }
+            else if (b & 0xE0) == 0xC0 { 2u64 }
+            else if (b & 0xF0) == 0xE0 { 3u64 }
+            else { 4u64 }
+        i = if i + step <= n { i + step } else { n }
+        chars += 1
+    }
+    if cut < n {
+        "${trimmed[0..cut]}…"
     } else {
         trimmed.clone()
     }
@@ -213,4 +230,12 @@ test "build prompt args for major cli agents" {
     let opencode = build_prompt_args("cli-opencode", "", "", "test")
     assert(opencode.len() == 2)
     assert(opencode[0] == "run")
+}
+
+test "clean_version truncates long utf8 safely" {
+    let long_cjk = "执行失败：这是一个非常非常非常非常非常非常非常非常非常非常长的中文错误信息"
+    let out = clean_version(long_cjk)
+    assert(out.ends_with("…"))
+    let short_cjk = "登录已过期，请先运行登录命令"
+    assert(clean_version(short_cjk) == short_cjk)
 }

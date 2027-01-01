@@ -51,6 +51,23 @@ pub extern service VocoMac {
 
     fn poll_event(@ptr out_a: [u8], cap_a: i32, @ptr out_b: [u8], cap_b: i32, mut out_int: i32) -> i32 = "voco_poll_event"
     fn complete_ai(text: std.ffi.CStr, fallback_err: std.ffi.CStr) = "voco_complete_ai"
+    fn complete_ai_for_session(session_id: i32, text: std.ffi.CStr, fallback_err: std.ffi.CStr) = "voco_complete_ai_for_session"
+    fn ai_http_async(
+        session_id: i32,
+        url: std.ffi.CStr,
+        headers_nl: std.ffi.CStr,
+        body: std.ffi.CStr,
+        proto: std.ffi.CStr,
+        fallback_text: std.ffi.CStr,
+        timeout_sec: i32,
+    ) = "voco_ai_http_async"
+    fn ai_cli_async(
+        session_id: i32,
+        exe_path: std.ffi.CStr,
+        args_json: std.ffi.CStr,
+        fallback_text: std.ffi.CStr,
+        timeout_sec: i32,
+    ) = "voco_ai_cli_async"
     fn complete_cloud_asr(text: std.ffi.CStr, fallback_err: std.ffi.CStr) = "voco_complete_cloud_asr"
     fn get_last_wav(@ptr out_buf: [u8], cap: i32, mut out_len: i32) = "voco_get_last_wav"
     fn has_last_wav() -> i32 = "voco_has_last_wav"
@@ -309,4 +326,36 @@ pub fn file_magic_ok(path: str, engine: str) -> bool needs { VocoMac } {
         }
     }
     ok
+}
+
+pub fn complete_ai_for_session(session_id: i32, text: str, fallback_err: str) needs { VocoMac } {
+    with_cstr(text) { tc =>
+        with_cstr(fallback_err) { ec =>
+            VocoMac.complete_ai_for_session(session_id, tc, ec)
+        }
+    }
+}
+
+pub fn ai_http_async(session_id: i32, url: str, headers_nl: str, body: str, proto: str, fallback_text: str, timeout_sec: i32) needs { VocoMac } {
+    with_cstr(url) { uc =>
+        with_cstr(headers_nl) { hc =>
+            with_cstr(body) { bc =>
+                with_cstr(proto) { pc =>
+                    with_cstr(fallback_text) { fc =>
+                        VocoMac.ai_http_async(session_id, uc, hc, bc, pc, fc, timeout_sec)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn ai_cli_async(session_id: i32, exe_path: str, args_json: str, fallback_text: str, timeout_sec: i32) needs { VocoMac } {
+    with_cstr(exe_path) { ec =>
+        with_cstr(args_json) { ac =>
+            with_cstr(fallback_text) { fc =>
+                VocoMac.ai_cli_async(session_id, ec, ac, fc, timeout_sec)
+            }
+        }
+    }
 }
