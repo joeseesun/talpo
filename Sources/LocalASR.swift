@@ -76,7 +76,7 @@ final class LocalASR {
     }
 
     private func decode(_ pcm:Data,_ job:Job) -> String? {
-        guard let handle, pcm.count >= 6400, pcm.count <= 120*32000, pcm.count % 2 == 0 else { return nil }
+        guard let handle, pcm.count >= 3200, pcm.count <= 120*32000, pcm.count % 2 == 0 else { return nil }
         return pcm.withUnsafeBytes { raw -> String? in
             let samples = raw.bindMemory(to:Int16.self)
             guard let base = samples.baseAddress else { return nil }

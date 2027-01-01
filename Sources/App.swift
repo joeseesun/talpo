@@ -19,6 +19,36 @@ private func monitor(_ proxy:CGEventTapProxy,_ kind:CGEventType,_ event:CGEvent,
     }
 }
 
+private enum DiagLog {
+    private static let queue = DispatchQueue(label: "local.talpo.diag")
+    private static let maxBytes = 512 * 1024
+    private static let url = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/talpo.log")
+
+    static func write(_ message: String) {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let line = "[\(stamp)] \(message)\n"
+        queue.async {
+            let fm = FileManager.default
+            let dir = url.deletingLastPathComponent()
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            if let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue,
+               size > maxBytes {
+                try? Data().write(to: url)
+            }
+            guard let data = line.data(using: .utf8) else { return }
+            if fm.fileExists(atPath: url.path),
+               let handle = try? FileHandle(forWritingTo: url) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+            } else {
+                try? data.write(to: url)
+            }
+        }
+    }
+}
+
 final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
     let m = Model()
     private var window:NSWindow!
@@ -75,7 +105,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
     private var released = false
     private enum ActiveTrigger: Equatable {
         case mouse(CGMouseButton)
-        case hotkey(keyCode: Int64, locked: Bool)
+        case hotkey(keyCode: Int64, flag: CGEventFlags, locked: Bool)
     }
     private var sequence = 0
     private var pending = false
@@ -428,12 +458,16 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
                 m.retry = false
                 m.loaded = true
                 m.engine = "On-device dictation"
+                DiagLog.write("prepare lang=\(selected.rawValue) sampleRate=\(Int(audio.sampleRate)) channels=\(audio.channelCount) fmt=\(audio.commonFormat.rawValue)")
                 if language.supportsLocalASR && audio.sampleRate == 16000 && audio.channelCount == 1 &&
                     audio.commonFormat == .pcmFormatInt16 {
                     LocalASR.shared.warm { [weak self] loaded in
                         guard let self, self.preparation == id else { return }
                         self.m.localEnhanced = loaded
+                        DiagLog.write("localASR lang=\(selected.rawValue) localEnhanced=\(loaded)")
                     }
+                } else {
+                    DiagLog.write("localASR lang=\(selected.rawValue) skipped=true")
                 }
                 refresh()
             } catch {
@@ -530,7 +564,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
                 guard !hotkeyDown else { return true }
                 hotkeyDown = true
                 if capture && !released {
-                    if case .hotkey(_, let locked) = activeTrigger, locked {
+                    if case .hotkey(_, _, let locked) = activeTrigger, locked {
                         hotkey.reset()
                         endListening()
                     }
@@ -542,7 +576,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
                 case .doubleTapLock:
                     hotkeyTimer?.invalidate(); hotkeyTimer = nil
                     activity = ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep,.latencyCritical], reason:"Track locked hotkey and follow the pointer")
-                    beginCapture(at:event.location,trigger:.hotkey(keyCode:keyCode,locked:true),allowCopySelection:true)
+                    beginCapture(at:event.location,trigger:.hotkey(keyCode:keyCode,flag:targetFlag,locked:true),allowCopySelection:true)
                 case .arm(let delay):
                     hotkeyTimer?.invalidate()
                     let timer = Timer(fire:Date(timeIntervalSinceNow:delay),interval:0,repeats:false) { [weak self] _ in
@@ -550,7 +584,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
                               !self.capture, self.m.enabled, self.m.mic, self.format != nil else { return }
                         self.activity = ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep,.latencyCritical], reason:"Track hotkey hold and follow the pointer")
                         let origin = CGEvent(source:nil)?.location ?? event.location
-                        self.beginCapture(at:origin,trigger:.hotkey(keyCode:keyCode,locked:false),allowCopySelection:true)
+                        self.beginCapture(at:origin,trigger:.hotkey(keyCode:keyCode,flag:targetFlag,locked:false),allowCopySelection:true)
                     }
                     hotkeyTimer = timer
                     RunLoop.main.add(timer,forMode:.common)
@@ -558,7 +592,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             } else {
                 hotkeyDown = false
                 hotkeyTimer?.invalidate(); hotkeyTimer = nil
-                if capture && !released, case .hotkey(let activeCode, let locked) = activeTrigger, activeCode == keyCode {
+                if capture && !released, case .hotkey(let activeCode, _, let locked) = activeTrigger, activeCode == keyCode {
                     hotkey.keyUp(at:now,wasCapturing:true)
                     if !locked { endListening() }
                 } else {
@@ -855,7 +889,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             return
         }
         let isLocked:Bool
-        if case .hotkey(_, let locked) = activeTrigger { isLocked = locked } else { isLocked = false }
+        if case .hotkey(_, _, let locked) = activeTrigger { isLocked = locked } else { isLocked = false }
         if selectedContext != nil {
             let label = isLocked ? "Rewrite · Locked…" : (audioStatus.phase == .starting ? "Rewrite · Starting mic…" : "Rewrite · Listening…")
             let mode:BubbleMode = audioStatus.phase == .listening ? .record : .finish
@@ -918,18 +952,16 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         hud.move()
         if !released {
             // A missed mouse-up or key-up must not keep the microphone open.
-            if now-started > 0.3 {
-                switch activeTrigger {
-                case .mouse(let button):
-                    if !CGEventSource.buttonState(.hidSystemState,button:button) {
-                        endListening()
-                        return
-                    }
-                case .hotkey(let keyCode, let locked):
-                    if !locked && !CGEventSource.keyState(.hidSystemState,key:CGKeyCode(keyCode)) {
-                        endListening()
-                        return
-                    }
+            switch activeTrigger {
+            case .mouse(let button):
+                if now-started > 0.3 && !CGEventSource.buttonState(.hidSystemState,button:button) {
+                    endListening()
+                    return
+                }
+            case .hotkey(_, let flag, let locked):
+                if !locked && now-started > 0.5 && !CGEventSource.flagsState(.hidSystemState).contains(flag) {
+                    endListening()
+                    return
                 }
             }
             checkMicrophone()
@@ -963,10 +995,14 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         guard !finishing && !ready else { return }
         finishing = true
         if !audioStatus.heardSignal && value.isEmpty && streamingText.isEmpty {
+            DiagLog.write("end trigger=\(triggerLabel) lang=\(language.rawValue) durMs=\(Int((now-started)*1000)) frames=\(audioStatus.frames) heard=\(audioStatus.heardSignal) peak=\(String(format:"%.5f",audioStatus.peak)) pcmBytes=0 liveLen=0")
             fail(audioStatus.emptyMessage())
             return
         }
-        if let audio = localClip?.takePCM() { refine(audio) }
+        let pcmData = localClip?.takePCM()
+        let pcmBytes = pcmData?.count ?? 0
+        DiagLog.write("end trigger=\(triggerLabel) lang=\(language.rawValue) durMs=\(Int((now-started)*1000)) frames=\(audioStatus.frames) heard=\(audioStatus.heardSignal) peak=\(String(format:"%.5f",audioStatus.peak)) pcmBytes=\(pcmBytes) liveLen=\(value.count)")
+        if let audio = localClip == nil ? nil : pcmData { refine(audio) }
         localClip = nil
         live?.finish()
         hud.show(.finish,"Finishing…",live == nil ? value : streamingText)
@@ -1001,14 +1037,23 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             if self.localDone { self.freeze() }
         }
     }
+    private var triggerLabel:String {
+        switch activeTrigger {
+        case .mouse(let btn): return "mouse(\(btn.rawValue))"
+        case .hotkey(let code, _, let locked): return "hotkey(\(code),locked=\(locked))"
+        }
+    }
     private func freeze() {
         guard localJob == nil, !ready, aiTask == nil else { return }
+        let appleLen = value.count
+        let svLen = localResult?.count ?? 0
         if let result = localResult {
             if language == .mandarin || value.isEmpty {
                 value = LocalASR.choose(result,preview:value)
             }
             localResult = nil
         }
+        DiagLog.write("freeze lang=\(language.rawValue) appleLen=\(appleLen) svLen=\(svLen) timedOut=\(timedOut) finalLen=\(value.count) result=\(value.isEmpty ? "empty" : "ok")")
         guard !value.isEmpty else { fail(audioStatus.emptyMessage(timedOut:timedOut)); return }
         guard let audio = clip, m.cloud else { finishWithOptionalAI(); return }
         clip = nil

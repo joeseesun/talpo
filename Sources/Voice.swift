@@ -322,6 +322,7 @@ struct CaptureStatus {
     var frames = 0
     var heardSignal = false
     var level = 0.0
+    var peak = 0.0
 
     func emptyMessage(timedOut:Bool = false) -> String {
         if case .failed(let error) = phase { return error.localizedDescription }
@@ -481,6 +482,7 @@ final class Microphone {
             lastFrame = now
             status.frames += Int(buffer.frameLength)
             status.level = power
+            if power > status.peak { status.peak = power }
             if power > 0 {
                 status.heardSignal = true
                 lastSignal = now
