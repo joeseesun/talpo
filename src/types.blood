@@ -55,9 +55,12 @@ pub enum Msg {
     ToggleSpeakLast
     RetryLastAudio
     PolishLastText
+    ExecPolishLastText
     TranslateLastText
+    ExecTranslateLastText
     CopyHistoryAt(u64)
     ClearHistory
+    JumpToEngine(u64)
 
     // Basic
     SetLang(u64)
@@ -88,6 +91,7 @@ pub enum Msg {
     ToggleAgentCatalog
     PickAgentPath(u64)
     TestAgent(u64)
+    ExecTestAgent(u64)
     SetAgentDefault(u64)
     ToggleAgentEditor(u64)
     SelectAgentModel(u64, str)
@@ -100,11 +104,14 @@ pub enum Msg {
     CloseProviderEditor
     PasteLlmKey
     FetchProviderModels
+    ExecFetchProviderModels
     PickFetchedModel(u64)
+    SelectApiProviderDefault(u64)
     SelectLlmProvider(u64)
     SetCustomProtocol(bool)
     PickLlmPresetModel(u64)
     TestLlm
+    ExecTestLlm
     SaveLlm(bool)
     ClearLlmKey
 
@@ -208,6 +215,12 @@ pub struct AppState {
     pub tts_status: str = ""
     pub copied_install_idx: u64 = 999
     pub copied_install_ticks: u64 = 0
+    pub copied_history_idx: u64 = 999
+    pub busy_fetch_models: bool = false
+    pub busy_test_llm: bool = false
+    pub busy_test_agent_idx: u64 = 999
+    pub busy_dictate_ai: bool = false
+    pub configured_llm_ids: Vec<str> = []
 }
 
 pub fn active_icon_img(s: AppState) -> ui.ImageId {

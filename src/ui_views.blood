@@ -2,6 +2,7 @@ namespace voco.ui_views
 
 // Jot-inspired editorial design system — Light default, Dark switchable.
 // Zero macOS traffic lights, zero left vertical accent bars, zero Sparkles icons, zero hover jitter.
+// Every v.on_click(...) sits immediately AFTER its target container's closing brace.
 @derive(Copy)
 struct Palette {
     toolbar_bg: ui.Color
@@ -12,7 +13,9 @@ struct Palette {
     card: ui.Color
     surface: ui.Color
     surface_hover: ui.Color
+    surface_press: ui.Color
     border: ui.Color
+    border_hover: ui.Color
     border_hi: ui.Color
     divider: ui.Color
     text: ui.Color
@@ -20,6 +23,7 @@ struct Palette {
     muted: ui.Color
     primary_bg: ui.Color
     primary_hover: ui.Color
+    primary_press: ui.Color
     primary_fg: ui.Color
     switch_on_bg: ui.Color
     switch_off_bg: ui.Color
@@ -47,7 +51,9 @@ fn palette(is_dark: bool) -> Palette {
             card: ui.Color.from_rgb(0x131317u32, 1.0)
             surface: ui.Color.from_rgb(0x1C1C22u32, 1.0)
             surface_hover: ui.Color.from_rgb(0x26262Eu32, 1.0)
+            surface_press: ui.Color.from_rgb(0x30303Au32, 1.0)
             border: ui.Color.from_rgb(0x25252Du32, 1.0)
+            border_hover: ui.Color.from_rgb(0x3F3F4Bu32, 1.0)
             border_hi: ui.Color.from_rgb(0xE4E4E7u32, 1.0)
             divider: ui.Color.from_rgb(0x202027u32, 1.0)
             text: ui.Color.from_rgb(0xF4F4F5u32, 1.0)
@@ -55,6 +61,7 @@ fn palette(is_dark: bool) -> Palette {
             muted: ui.Color.from_rgb(0x787882u32, 1.0)
             primary_bg: ui.Color.from_rgb(0xF4F4F5u32, 1.0)
             primary_hover: ui.Color.from_rgb(0xE4E4E7u32, 1.0)
+            primary_press: ui.Color.from_rgb(0xD4D4D8u32, 1.0)
             primary_fg: ui.Color.from_rgb(0x111113u32, 1.0)
             switch_on_bg: ui.Color.from_rgb(0xF4F4F5u32, 1.0)
             switch_off_bg: ui.Color.from_rgb(0x2F2F38u32, 1.0)
@@ -80,7 +87,9 @@ fn palette(is_dark: bool) -> Palette {
             card: ui.Color.from_rgb(0xFFFFFFu32, 1.0)
             surface: ui.Color.from_rgb(0xF3F3F6u32, 1.0)
             surface_hover: ui.Color.from_rgb(0xE9E9EEu32, 1.0)
+            surface_press: ui.Color.from_rgb(0xDCDCE3u32, 1.0)
             border: ui.Color.from_rgb(0xE4E4E8u32, 1.0)
+            border_hover: ui.Color.from_rgb(0xC2C2CCu32, 1.0)
             border_hi: ui.Color.from_rgb(0x18181Bu32, 1.0)
             divider: ui.Color.from_rgb(0xECECF0u32, 1.0)
             text: ui.Color.from_rgb(0x111113u32, 1.0)
@@ -88,6 +97,7 @@ fn palette(is_dark: bool) -> Palette {
             muted: ui.Color.from_rgb(0x80808Au32, 1.0)
             primary_bg: ui.Color.from_rgb(0x18181Bu32, 1.0)
             primary_hover: ui.Color.from_rgb(0x2B2B31u32, 1.0)
+            primary_press: ui.Color.from_rgb(0x3F3F46u32, 1.0)
             primary_fg: ui.Color.from_rgb(0xFFFFFFu32, 1.0)
             switch_on_bg: ui.Color.from_rgb(0x18181Bu32, 1.0)
             switch_off_bg: ui.Color.from_rgb(0xD8D8DEu32, 1.0)
@@ -140,6 +150,17 @@ fn st_ok(p: Palette, mut v: ui.View<voco.Msg>) -> ui.StyleId {
 
 fn st_warn(p: Palette, mut v: ui.View<voco.Msg>) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(p.warn_fg) })
+}
+
+fn st_status(p: Palette, mut v: ui.View<voco.Msg>, text: str) -> ui.StyleId {
+    let col = if text.starts_with("✓") {
+        p.ok_fg
+    } else if text.starts_with("正在") {
+        p.muted
+    } else {
+        p.danger_fg
+    }
+    v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(col) })
 }
 
 fn st_card(p: Palette, mut v: ui.View<voco.Msg>) -> ui.StyleId {
@@ -202,7 +223,7 @@ fn caption(p: Palette, mut v: ui.View<voco.Msg>, key: str, text: str) {
     }
 }
 
-fn toggle_switch(p: Palette, mut v: ui.View<voco.Msg>, key: str, on: bool, move msg: voco.Msg) {
+fn toggle_switch_visual(p: Palette, mut v: ui.View<voco.Msg>, key: str, on: bool) {
     let track_st = v.style(ui.Style {
         bg: .Some(if on { p.switch_on_bg } else { p.switch_off_bg })
         radius: 999.0
@@ -221,8 +242,33 @@ fn toggle_switch(p: Palette, mut v: ui.View<voco.Msg>, key: str, on: bool, move 
         if on { v.spacer("${key}_l", .Fill, .Fixed(1.0)) }
         v.row("${key}_th", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), style: thumb_st }) { _ => () }
         if !on { v.spacer("${key}_r", .Fill, .Fixed(1.0)) }
-        v.on_click(move msg)
     }
+}
+
+/// Whole-row clickable toggle setting (label + optional subtitle + capsule switch).
+fn toggle_row(p: Palette, mut v: ui.View<voco.Msg>, key: str, title: str, subtitle: str, on: bool, move msg: voco.Msg) {
+    let lbl_st = st_label(p, mut v)
+    let mut_st = st_muted(p, mut v)
+    let row_st = v.style(ui.Style {
+        bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
+        hover_bg: .Some(p.surface)
+        pressed_bg: .Some(p.surface_press)
+        radius: 7.0
+        pad: ui.Insets.xy(6.0, 11.0)
+    })
+    v.row(key, ui.Box { w: .Fill, gap: 8.0, style: row_st, align: .Center }) { mut v =>
+        if subtitle.is_empty() {
+            v.text("${key}_lbl", title, lbl_st)
+        } else {
+            v.col("${key}_meta", ui.Box { gap: 2.0 }) { mut v =>
+                v.text("${key}_lbl", title, lbl_st)
+                v.text("${key}_sub", subtitle, mut_st)
+            }
+        }
+        v.spacer("${key}_sp", .Fill, .Fixed(1.0))
+        toggle_switch_visual(p, mut v, "${key}_sw", on)
+    }
+    v.on_click(move msg)
 }
 
 fn radio_dot(p: Palette, mut v: ui.View<voco.Msg>, key: str, on: bool) {
@@ -235,31 +281,39 @@ fn radio_dot(p: Palette, mut v: ui.View<voco.Msg>, key: str, on: bool) {
     v.row(key, ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: st }) { _ => () }
 }
 
+/// Borderless micro-label opposite radio_dot so the entire card unambiguously reads as one selectable tile.
 fn mode_card(p: Palette, mut v: ui.View<voco.Msg>, key: str, badge_txt: str, title: str, detail: str, selected: bool, move msg: voco.Msg) {
     let lbl_st = st_label(p, mut v)
     let mut_st = st_muted(p, mut v)
-    let bd_st = v.style(ui.Style {
-        bg: .Some(p.surface)
-        border_w: 1.0
-        border: .Some(p.border)
-        radius: 6.0
-        pad: ui.Insets.xy(7.0, 2.0)
-        font: ui.Font.sized(10.5, ui.FACE_MEDIUM)
+    let tag_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
         color: .Some(if selected { p.text } else { p.muted })
     })
-    let card_st = v.style(ui.Style {
-        bg: .Some(p.card)
-        hover_bg: .Some(if selected { p.card } else { p.surface })
-        border_w: if selected { 1.5 } else { 1.0 }
-        border: .Some(if selected { p.border_hi } else { p.border })
-        radius: 10.0
-        pad: ui.Insets.all(13.0)
-    })
+    let card_st = if selected {
+        v.style(ui.Style {
+            bg: .Some(p.card)
+            pressed_bg: .Some(p.surface)
+            border_w: 1.5
+            border: .Some(p.border_hi)
+            radius: 10.0
+            pad: ui.Insets.all(13.0)
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(p.card)
+            hover_bg: .Some(p.surface)
+            pressed_bg: .Some(p.surface_press)
+            border_w: 1.0
+            border: .Some(p.border)
+            hover_border: .Some(p.border_hover)
+            pressed_border: .Some(p.border_hi)
+            radius: 10.0
+            pad: ui.Insets.all(13.0)
+        })
+    }
     v.col(key, ui.Box { w: .Fill, gap: 9.0, style: card_st }) { mut v =>
         v.row("${key}_top", ui.Box { w: .Fill, align: .Center }) { mut v =>
-            v.row("${key}_tag", ui.Box { w: .Hug, h: .Hug, style: bd_st }) { mut v =>
-                v.text("${key}_bt", badge_txt, bd_st)
-            }
+            v.text("${key}_bt", badge_txt, tag_st)
             v.spacer("${key}_sp", .Fill, .Fixed(1.0))
             radio_dot(p, mut v, "${key}_dot", selected)
         }
@@ -267,8 +321,8 @@ fn mode_card(p: Palette, mut v: ui.View<voco.Msg>, key: str, badge_txt: str, tit
             v.text("${key}_title", title, lbl_st)
             v.text("${key}_det", detail, mut_st)
         }
-        v.on_click(move msg)
     }
+    v.on_click(move msg)
 }
 
 fn first_utf8_char(s: str) -> str {
@@ -304,6 +358,7 @@ fn pill_btn(p: Palette, mut v: ui.View<voco.Msg>, key: str, label: str, active: 
         v.style(ui.Style {
             bg: .Some(p.primary_bg)
             hover_bg: .Some(p.primary_hover)
+            pressed_bg: .Some(p.primary_press)
             color: .Some(p.primary_fg)
             border_w: 1.0
             border: .Some(p.primary_bg)
@@ -315,9 +370,12 @@ fn pill_btn(p: Palette, mut v: ui.View<voco.Msg>, key: str, label: str, active: 
         v.style(ui.Style {
             bg: .Some(p.card)
             hover_bg: .Some(p.surface)
+            pressed_bg: .Some(p.surface_press)
             color: .Some(p.secondary)
+            hover_color: .Some(p.text)
             border_w: 1.0
             border: .Some(p.border)
+            hover_border: .Some(p.border_hover)
             radius: 7.0
             pad: ui.Insets.xy(10.0, 5.0)
             font: ui.Font.sized(11.5, ui.FACE_REGULAR)
@@ -330,9 +388,12 @@ fn ghost_btn(p: Palette, mut v: ui.View<voco.Msg>, key: str, label: str, move ms
     let st = v.style(ui.Style {
         bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
         hover_bg: .Some(p.surface_hover)
+        pressed_bg: .Some(p.surface_press)
         color: .Some(p.secondary)
+        hover_color: .Some(p.text)
         border_w: 1.0
         border: .Some(p.border)
+        hover_border: .Some(p.border_hover)
         radius: 7.0
         pad: ui.Insets.xy(9.0, 4.5)
         font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
@@ -344,7 +405,9 @@ fn quiet_btn(p: Palette, mut v: ui.View<voco.Msg>, key: str, label: str, move ms
     let st = v.style(ui.Style {
         bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
         hover_bg: .Some(p.surface_hover)
+        pressed_bg: .Some(p.surface_press)
         color: .Some(p.muted)
+        hover_color: .Some(p.text)
         radius: 6.0
         pad: ui.Insets.xy(7.0, 4.0)
         font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
@@ -356,9 +419,12 @@ fn icon_ghost_btn(p: Palette, mut v: ui.View<voco.Msg>, key: str, label: str, mo
     let st = v.style(ui.Style {
         bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
         hover_bg: .Some(p.surface_hover)
+        pressed_bg: .Some(p.surface_press)
         color: .Some(p.muted)
+        hover_color: .Some(p.text)
         border_w: 1.0
         border: .Some(p.border)
+        hover_border: .Some(p.border_hover)
         radius: 7.0
         pad: ui.Insets.xy(3.0, 3.0)
         font: ui.Font.aligned(13.5, ui.FACE_REGULAR, .Center)
@@ -370,6 +436,7 @@ fn primary_btn(p: Palette, mut v: ui.View<voco.Msg>, key: str, label: str, move 
     let st = v.style(ui.Style {
         bg: .Some(p.primary_bg)
         hover_bg: .Some(p.primary_hover)
+        pressed_bg: .Some(p.primary_press)
         color: .Some(p.primary_fg)
         border_w: 1.0
         border: .Some(p.primary_bg)
@@ -384,6 +451,7 @@ fn seg_btn(p: Palette, mut v: ui.View<voco.Msg>, key: str, label: str, active: b
     let st = if active {
         v.style(ui.Style {
             bg: .Some(p.seg_active)
+            pressed_bg: .Some(p.surface)
             color: .Some(p.text)
             border_w: 1.0
             border: .Some(p.seg_border)
@@ -395,7 +463,9 @@ fn seg_btn(p: Palette, mut v: ui.View<voco.Msg>, key: str, label: str, active: b
         v.style(ui.Style {
             bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
             hover_bg: .Some(p.surface_hover)
+            pressed_bg: .Some(p.surface_press)
             color: .Some(p.secondary)
+            hover_color: .Some(p.text)
             radius: 6.5
             pad: ui.Insets.xy(6.0, 4.5)
             font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center)
@@ -408,6 +478,7 @@ fn toolbar_tab(p: Palette, mut v: ui.View<voco.Msg>, key: str, label: str, activ
     let st = if active {
         v.style(ui.Style {
             bg: .Some(p.toolbar_active_bg)
+            pressed_bg: .Some(p.surface_press)
             color: .Some(p.toolbar_active_fg)
             radius: 8.0
             pad: ui.Insets.xy(14.0, 6.0)
@@ -417,7 +488,9 @@ fn toolbar_tab(p: Palette, mut v: ui.View<voco.Msg>, key: str, label: str, activ
         v.style(ui.Style {
             bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
             hover_bg: .Some(p.surface_hover)
+            pressed_bg: .Some(p.surface_press)
             color: .Some(p.secondary)
+            hover_color: .Some(p.text)
             radius: 8.0
             pad: ui.Insets.xy(14.0, 6.0)
             font: ui.Font.aligned(12.5, ui.FACE_REGULAR, .Center)
@@ -491,6 +564,13 @@ fn secondary_trigger_line(cfg: voco.config.AppConfig) -> str {
     }
     parts.push("Esc 取消")
     std.text.join(parts, "  ·  ")
+}
+
+fn is_llm_configured_ui(s: voco.AppState, id: str) -> bool {
+    for i in 0..s.configured_llm_ids.len() {
+        if s.configured_llm_ids[i] == id { return true }
+    }
+    false
 }
 
 fn active_asr_label(s: voco.AppState) -> str {
@@ -588,32 +668,45 @@ fn draw_dictate_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
     let card_st = st_card(p, mut v)
     let grp_st = st_card_grouped(p, mut v)
     let fld_st = st_field(p, mut v)
+    let stat_tile_st = v.style(ui.Style {
+        bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
+        hover_bg: .Some(p.surface)
+        pressed_bg: .Some(p.surface_press)
+        radius: 7.0
+        pad: ui.Insets.xy(6.0, 4.0)
+    })
 
     v.col("dictate", ui.Box { w: .Fill, gap: 18.0 }) { mut v =>
         page_header(p, mut v, "d_hdr", "听写", "随时说话，松开自动粘贴到当前输入框。")
 
-        // Shortcut & Engine Summary Card
-        v.col("hero_card", ui.Box { w: .Fill, gap: 12.0, style: card_st }) { mut v =>
+        // Shortcut & Clickable Engine Summary Card
+        v.col("hero_card", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
             v.col("hero_top", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
                 v.text("hint_line", primary_trigger_line(s.cfg), lbl_st)
                 v.text("hint_sub", secondary_trigger_line(s.cfg), mut_st)
             }
             divider(p, mut v, "hero_div")
-            v.row("hero_stats", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                v.col("stat_asr", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.row("hero_stats", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.col("stat_asr", ui.Box { w: .Fill, gap: 2.0, style: stat_tile_st }) { mut v =>
                     v.text("sa_k", "识别引擎", mut_st)
                     v.text("sa_v", active_asr_label(s), sec_st)
                 }
-                v.col("stat_llm", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.on_click(.JumpToEngine(0))
+
+                v.col("stat_llm", ui.Box { w: .Fill, gap: 2.0, style: stat_tile_st }) { mut v =>
                     v.text("sl_k", "AI 模型", mut_st)
                     v.text("sl_v", active_llm_label(s), sec_st)
                 }
-                v.col("stat_tts", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.on_click(.JumpToEngine(1))
+
+                v.col("stat_tts", ui.Box { w: .Fill, gap: 2.0, style: stat_tile_st }) { mut v =>
                     v.text("st_k", "朗读引擎", mut_st)
                     v.text("st_v", active_tts_label(s), sec_st)
                 }
+                v.on_click(.JumpToEngine(2))
+
                 if s.last_latency_ms > 0 {
-                    v.col("stat_lat", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                    v.col("stat_lat", ui.Box { w: .Hug, gap: 2.0, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
                         v.text("sp_k", "上次耗时", mut_st)
                         v.text("sp_v", "${s.last_latency_ms}ms", ok_st)
                     }
@@ -650,8 +743,10 @@ fn draw_dictate_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                 v.spacer("recent_sp", .Fill, .Fixed(1.0))
                 if !s.last_text.is_empty() {
                     quiet_btn(p, mut v, "btn_copy_last", if s.copied { "✓ 已复制" } else { "复制" }, .CopyLast)
-                    quiet_btn(p, mut v, "btn_pol_last", "润色", .PolishLastText)
-                    quiet_btn(p, mut v, "btn_tr_last", "翻译", .TranslateLastText)
+                    let pol_lbl = if s.busy_dictate_ai && s.dictate_status == "正在润色…" { "润色中…" } else { "润色" }
+                    let tr_lbl = if s.busy_dictate_ai && s.dictate_status == "正在翻译…" { "翻译中…" } else { "翻译" }
+                    quiet_btn(p, mut v, "btn_pol_last", pol_lbl, .PolishLastText)
+                    quiet_btn(p, mut v, "btn_tr_last", tr_lbl, .TranslateLastText)
                     quiet_btn(p, mut v, "btn_speak_last", if s.speaking && s.speaking_voice == "__last__" { "停止" } else { "朗读" }, .ToggleSpeakLast)
                 }
                 if s.has_last_audio {
@@ -665,7 +760,8 @@ fn draw_dictate_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                     v.text("recent_val", s.last_text, body_st)
                 }
                 if !s.dictate_status.is_empty() {
-                    v.text("dict_stat", s.dictate_status, ok_st)
+                    let dst = st_status(p, mut v, s.dictate_status)
+                    v.text("dict_stat", s.dictate_status, dst)
                 }
             }
         }
@@ -695,18 +791,21 @@ fn draw_dictate_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                         for i in 0..shown {
                             if i > 0 { divider(p, mut v, "hd_${i}") }
                             let idx = matched[i]
+                            let is_copied = s.copied_history_idx == idx
                             let row_st = v.style(ui.Style {
+                                bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
                                 hover_bg: .Some(p.surface)
+                                pressed_bg: .Some(p.surface_press)
                                 radius: 6.0
-                                pad: ui.Insets.xy(4.0, 10.0)
+                                pad: ui.Insets.xy(6.0, 10.0)
                             })
                             let title = voco.core.history_title(s.history.entries[idx])
                             v.row_ix(i, ui.Box { w: .Fill, style: row_st, align: .Center }) { mut v =>
                                 v.text("h_txt", title, sec_st)
                                 v.spacer("h_sp", .Fill, .Fixed(1.0))
-                                v.text("h_hint", "复制", mut_st)
-                                v.on_click(.CopyHistoryAt(idx))
+                                v.text("h_hint", if is_copied { "✓ 已复制" } else { "复制" }, if is_copied { ok_st } else { mut_st })
                             }
+                            v.on_click(.CopyHistoryAt(idx))
                         }
                     }
                 }
@@ -826,15 +925,7 @@ fn draw_basic_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                 }
                 divider(p, mut v, "td5")
 
-                // Flick gestures
-                v.row("fl_row", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(0.0, 12.0), align: .Center }) { mut v =>
-                    v.col("fl_meta", ui.Box { gap: 2.0 }) { mut v =>
-                        v.text("fl_lbl", "轻扫手势", lbl_st)
-                        v.text("fl_sub", "↑ 润色  ·  → 翻译  ·  ← 保持  ·  ↓ 取消", mut_st)
-                    }
-                    v.spacer("fl_sp", .Fill, .Fixed(1.0))
-                    toggle_switch(p, mut v, "fl_tog", s.cfg.flick_enabled, .ToggleFlick)
-                }
+                toggle_row(p, mut v, "fl_row", "轻扫手势", "↑ 润色  ·  → 翻译  ·  ← 保持  ·  ↓ 取消", s.cfg.flick_enabled, .ToggleFlick)
             }
         }
 
@@ -842,47 +933,15 @@ fn draw_basic_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
         v.col("smart_sec", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
             group_label(p, mut v, "sec_smart", "智能与反馈")
             v.col("smart_card", ui.Box { w: .Fill, style: grp_st }) { mut v =>
-                v.row("fil_row", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(0.0, 12.0), align: .Center }) { mut v =>
-                    v.col("fil_meta", ui.Box { gap: 2.0 }) { mut v =>
-                        v.text("fil_lbl", "本地去口癖", lbl_st)
-                        v.text("fil_sub", "零延迟清理「嗯、呃、那个、um、uh」", mut_st)
-                    }
-                    v.spacer("fil_sp", .Fill, .Fixed(1.0))
-                    toggle_switch(p, mut v, "fil_tog", s.cfg.filler_scrub, .ToggleFillerScrub)
-                }
+                toggle_row(p, mut v, "fil_row", "本地去口癖", "零延迟清理「嗯、呃、那个、um、uh」", s.cfg.filler_scrub, .ToggleFillerScrub)
                 divider(p, mut v, "sd1")
-                v.row("aa_row", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(0.0, 12.0), align: .Center }) { mut v =>
-                    v.col("aa_meta", ui.Box { gap: 2.0 }) { mut v =>
-                        v.text("aa_lbl", "场景感知", lbl_st)
-                        v.text("aa_sub", "按代码、聊天或文档自动调整标点与润色", mut_st)
-                    }
-                    v.spacer("aa_sp", .Fill, .Fixed(1.0))
-                    toggle_switch(p, mut v, "aa_tog", s.cfg.app_aware, .ToggleAppAware)
-                }
+                toggle_row(p, mut v, "aa_row", "场景感知", "按代码、聊天或文档自动调整标点与润色", s.cfg.app_aware, .ToggleAppAware)
                 divider(p, mut v, "sd2")
-                v.row("hp_row", ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets.xy(0.0, 12.0), align: .Center }) { mut v =>
-                    v.text("hp_lbl", "触感反馈", lbl_st)
-                    v.spacer("hp_sp", .Fill, .Fixed(1.0))
-                    toggle_switch(p, mut v, "hp_tog", s.cfg.haptics_enabled, .ToggleHaptics)
-                }
+                toggle_row(p, mut v, "hp_row", "触感反馈", "", s.cfg.haptics_enabled, .ToggleHaptics)
                 divider(p, mut v, "sd3")
-                v.row("snd_row", ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets.xy(0.0, 12.0), align: .Center }) { mut v =>
-                    v.col("snd_meta", ui.Box { gap: 2.0 }) { mut v =>
-                        v.text("snd_lbl", "提示音", lbl_st)
-                        v.text("snd_sub", "开始、完成与取消时轻声提示", mut_st)
-                    }
-                    v.spacer("snd_sp", .Fill, .Fixed(1.0))
-                    toggle_switch(p, mut v, "snd_tog", s.cfg.sound_enabled, .ToggleSound)
-                }
+                toggle_row(p, mut v, "snd_row", "提示音", "开始、完成与取消时轻声提示", s.cfg.sound_enabled, .ToggleSound)
                 divider(p, mut v, "sd4")
-                v.row("mute_row", ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets.xy(0.0, 12.0), align: .Center }) { mut v =>
-                    v.col("mute_meta", ui.Box { gap: 2.0 }) { mut v =>
-                        v.text("mute_lbl", "录音时静音媒体", lbl_st)
-                        v.text("mute_sub", "录音期间自动静音外放，结束后恢复", mut_st)
-                    }
-                    v.spacer("mute_sp", .Fill, .Fixed(1.0))
-                    toggle_switch(p, mut v, "mute_tog", s.cfg.mute_during_record, .ToggleMuteDuringRecord)
-                }
+                toggle_row(p, mut v, "mute_row", "录音时静音媒体", "录音期间自动静音外放，结束后恢复", s.cfg.mute_during_record, .ToggleMuteDuringRecord)
             }
         }
 
@@ -897,11 +956,7 @@ fn draw_basic_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                     pill_btn(p, mut v, "th_dark", "深色", is_dark, .SetThemeDark(true))
                 }
                 divider(p, mut v, "yd1")
-                v.row("lg_row", ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets.xy(0.0, 12.0), align: .Center }) { mut v =>
-                    v.text("lg_lbl", "开机自启", lbl_st)
-                    v.spacer("lg_sp", .Fill, .Fixed(1.0))
-                    toggle_switch(p, mut v, "lg_tog", s.cfg.launch_at_login, .ToggleLaunchLogin)
-                }
+                toggle_row(p, mut v, "lg_row", "开机自启", "", s.cfg.launch_at_login, .ToggleLaunchLogin)
                 divider(p, mut v, "yd2")
                 v.col("px_col", ui.Box { w: .Fill, gap: 7.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
                     v.text("px_lbl", "网络代理（留空跟随系统）", lbl_st)
@@ -912,7 +967,8 @@ fn draw_basic_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                         primary_btn(p, mut v, "save_proxy", "保存", .SaveProxy)
                     }
                     if !s.basic_status.is_empty() {
-                        v.text("basic_stat", s.basic_status, ok_st)
+                        let bst = st_status(p, mut v, s.basic_status)
+                        v.text("basic_stat", s.basic_status, bst)
                     }
                 }
             }
@@ -923,13 +979,27 @@ fn draw_basic_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
             group_label(p, mut v, "sec_icon", "应用图标")
             v.row("icon_row", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
                 let def_active = s.cfg.active_icon != "comic" || !s.cfg.comic_unlocked
-                let def_st = v.style(ui.Style {
-                    bg: .Some(p.card)
-                    border_w: if def_active { 1.5 } else { 1.0 }
-                    border: .Some(if def_active { p.border_hi } else { p.border })
-                    radius: 10.0
-                    pad: ui.Insets.all(12.0)
-                })
+                let def_st = if def_active {
+                    v.style(ui.Style {
+                        bg: .Some(p.card)
+                        pressed_bg: .Some(p.surface)
+                        border_w: 1.5
+                        border: .Some(p.border_hi)
+                        radius: 10.0
+                        pad: ui.Insets.all(12.0)
+                    })
+                } else {
+                    v.style(ui.Style {
+                        bg: .Some(p.card)
+                        hover_bg: .Some(p.surface)
+                        pressed_bg: .Some(p.surface_press)
+                        border_w: 1.0
+                        border: .Some(p.border)
+                        hover_border: .Some(p.border_hover)
+                        radius: 10.0
+                        pad: ui.Insets.all(12.0)
+                    })
+                }
                 v.row("icon_def", ui.Box { w: .Fill, gap: 12.0, style: def_st, align: .Center }) { mut v =>
                     if !ui.ImageId.is_none(s.imgs.icon_default) {
                         let im_st = v.style(ui.Style { radius: 9.0, clip_children: true })
@@ -939,17 +1009,31 @@ fn draw_basic_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                         v.text("id_name", "经典金属", lbl_st)
                         v.text("id_sub", if def_active { "当前使用" } else { "点击切换" }, if def_active { ok_st } else { mut_st })
                     }
-                    v.on_click(.SelectIconDefault)
                 }
+                v.on_click(.SelectIconDefault)
 
                 let com_active = s.cfg.active_icon == "comic" && s.cfg.comic_unlocked
-                let com_st = v.style(ui.Style {
-                    bg: .Some(p.card)
-                    border_w: if com_active { 1.5 } else { 1.0 }
-                    border: .Some(if com_active { p.border_hi } else { p.border })
-                    radius: 10.0
-                    pad: ui.Insets.all(12.0)
-                })
+                let com_st = if com_active {
+                    v.style(ui.Style {
+                        bg: .Some(p.card)
+                        pressed_bg: .Some(p.surface)
+                        border_w: 1.5
+                        border: .Some(p.border_hi)
+                        radius: 10.0
+                        pad: ui.Insets.all(12.0)
+                    })
+                } else {
+                    v.style(ui.Style {
+                        bg: .Some(p.card)
+                        hover_bg: .Some(p.surface)
+                        pressed_bg: .Some(p.surface_press)
+                        border_w: 1.0
+                        border: .Some(p.border)
+                        hover_border: .Some(p.border_hover)
+                        radius: 10.0
+                        pad: ui.Insets.all(12.0)
+                    })
+                }
                 v.row("icon_com", ui.Box { w: .Fill, gap: 12.0, style: com_st, align: .Center }) { mut v =>
                     if !ui.ImageId.is_none(s.imgs.icon_comic) {
                         let op = if s.cfg.comic_unlocked { 1.0f32 } else { 0.45f32 }
@@ -967,8 +1051,8 @@ fn draw_basic_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                         }
                         v.text("ic_sub", desc, if com_active { ok_st } else { mut_st })
                     }
-                    v.on_click(.SelectIconComic)
                 }
+                v.on_click(.SelectIconComic)
             }
         }
     }
@@ -976,6 +1060,7 @@ fn draw_basic_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
 
 fn provider_is_listed(s: voco.AppState, id: str) -> bool {
     if s.cfg.default_provider == id { return true }
+    if is_llm_configured_ui(s, id) { return true }
     for i in 0..s.cfg.providers.len() {
         if s.cfg.providers[i].id == id { return true }
     }
@@ -1003,8 +1088,10 @@ fn draw_gallery_group(p: Palette, provs: Vec<voco.presets.ProviderPreset>, group
                         let tile_st = v.style(ui.Style {
                             bg: .Some(p.card)
                             hover_bg: .Some(p.surface)
+                            pressed_bg: .Some(p.surface_press)
                             border_w: 1.0
                             border: .Some(p.border)
+                            hover_border: .Some(p.border_hover)
                             radius: 10.0
                             pad: ui.Insets.xy(11.0, 10.0)
                         })
@@ -1014,8 +1101,8 @@ fn draw_gallery_group(p: Palette, provs: Vec<voco.presets.ProviderPreset>, group
                                 v.text("gn_${pi}", pr.name, lbl_st)
                                 v.text("gb_${pi}", pr.blurb, mut_st)
                             }
-                            v.on_click(.EditProvider(pi))
                         }
+                        v.on_click(.EditProvider(pi))
                     } else {
                         v.spacer("gpad_${group_key}_${r}_${c}", .Fill, .Fixed(1.0))
                     }
@@ -1059,26 +1146,35 @@ fn draw_api_models_section(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg
                     let selected = s.cfg.default_provider == pr.id
                     let eff_mdl = voco.config.effective_provider_model(s.cfg, pr.id)
                     let mdl_txt = if !eff_mdl.is_empty() { eff_mdl } else { pr.model.clone() }
+                    let has_key = is_llm_configured_ui(s, pr.id)
                     let key_note = if !pr.needs_key { "免 Key" }
-                        else if pi == s.selected_llm_idx && s.llm_has_key { "已存钥匙串" }
+                        else if has_key { "已存钥匙串" }
                         else { "点编辑配 Key" }
                     let sub_line = if mdl_txt.is_empty() { key_note } else { "${mdl_txt}  ·  ${key_note}" }
-                    let row_st = v.style(ui.Style {
+                    let hit_st = v.style(ui.Style {
+                        bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
                         hover_bg: .Some(p.surface)
+                        pressed_bg: .Some(p.surface_press)
                         radius: 6.0
-                        pad: ui.Insets.xy(2.0, 12.0)
+                        pad: ui.Insets.xy(4.0, 11.0)
                     })
-                    v.row("pr_row_${pi}", ui.Box { w: .Fill, gap: 11.0, style: row_st, align: .Center }) { mut v =>
-                        radio_dot(p, mut v, "pr_dot_${pi}", selected)
-                        brand_monogram(p, mut v, "pr_bm_${pi}", pr.name)
-                        v.col("pr_meta_${pi}", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                            v.text("pr_name_${pi}", pr.name, lbl_st)
-                            v.text("pr_sub_${pi}", sub_line, mut_st)
+                    v.row("pr_row_${pi}", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                        v.row("pr_hit_${pi}", ui.Box { w: .Fill, gap: 11.0, style: hit_st, align: .Center }) { mut v =>
+                            radio_dot(p, mut v, "pr_dot_${pi}", selected)
+                            brand_monogram(p, mut v, "pr_bm_${pi}", pr.name)
+                            v.col("pr_meta_${pi}", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                v.text("pr_name_${pi}", pr.name, lbl_st)
+                                v.text("pr_sub_${pi}", sub_line, mut_st)
+                            }
                         }
+                        v.on_click(.SelectApiProviderDefault(pi))
                         quiet_btn(p, mut v, "pr_edit_${pi}", "编辑", .EditProvider(pi))
-                        v.on_click(.EditProvider(pi))
                     }
                 }
+            }
+            if !s.llm_status.is_empty() {
+                let lst = st_status(p, mut v, s.llm_status)
+                v.text("api_list_stat", s.llm_status, lst)
             }
             caption(p, mut v, "api_cap", "API Key 只保存在本机 macOS 钥匙串里，不会写入配置文件。")
         }
@@ -1154,14 +1250,15 @@ fn draw_api_models_section(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg
                         v.text("ed_mdl_l", "模型", sec_st)
                         v.spacer("ed_mdl_sp", .Fill, .Fixed(1.0))
                         if !s.fetch_models_status.is_empty() {
-                            v.text("fm_stat", s.fetch_models_status, ok_st)
+                            let fmst = st_status(p, mut v, s.fetch_models_status)
+                            v.text("fm_stat", s.fetch_models_status, fmst)
                         }
                     }
                     v.row("ed_mdl_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
                         v.field("llm_model", "模型名称", s.edit_llm_model, ui.FieldSpec { style: fld_st, h: .Fixed(32.0) }) { move val =>
                             .EditField { field: .LlmModel, value: move val }
                         }
-                        ghost_btn(p, mut v, "btn_fetch_mdl", "拉取模型", .FetchProviderModels)
+                        ghost_btn(p, mut v, "btn_fetch_mdl", if s.busy_fetch_models { "拉取中…" } else { "拉取模型" }, .FetchProviderModels)
                     }
 
                     // Show live fetched catalog (searchable) when fetched for this provider
@@ -1206,9 +1303,10 @@ fn draw_api_models_section(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg
 
                 divider(p, mut v, "ed_div")
                 v.row("ed_actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-                    ghost_btn(p, mut v, "btn_test_llm", "测试连通", .TestLlm)
+                    ghost_btn(p, mut v, "btn_test_llm", if s.busy_test_llm { "测试中…" } else { "测试连通" }, .TestLlm)
                     if !s.llm_status.is_empty() {
-                        v.text("llm_stat", s.llm_status, ok_st)
+                        let lst = st_status(p, mut v, s.llm_status)
+                        v.text("llm_stat", s.llm_status, lst)
                     }
                     v.spacer("eda_sp", .Fill, .Fixed(1.0))
                     primary_btn(p, mut v, "btn_save_llm", "保存并设为默认", .SaveLlm(true))
@@ -1222,7 +1320,6 @@ fn draw_agents_section(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
     let lbl_st = st_label(p, mut v)
     let sec_st = st_secondary(p, mut v)
     let mut_st = st_muted(p, mut v)
-    let ok_st = st_ok(p, mut v)
     let card_st = st_card(p, mut v)
     let grp_st = st_card_grouped(p, mut v)
     let fld_st = st_field(p, mut v)
@@ -1259,22 +1356,32 @@ fn draw_agents_section(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                     } else {
                         "${ag.version}  ·  ${mdl_badge}"
                     }
+                    let hit_st = v.style(ui.Style {
+                        bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
+                        hover_bg: .Some(p.surface)
+                        pressed_bg: .Some(p.surface_press)
+                        radius: 6.0
+                        pad: ui.Insets.xy(4.0, 6.0)
+                    })
 
-                    v.col("ag_wrap_${i}", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
-                        v.row("ag_row_${i}", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                            radio_dot(p, mut v, "ag_dot_${i}", is_def)
-                            brand_monogram(p, mut v, "ag_bm_${i}", ag.name)
-                            v.col("ag_meta_${i}", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                                v.text("ag_n_${i}", ag.name, lbl_st)
-                                if s.agent_status_idx == i && !s.agent_status.is_empty() {
-                                    v.text("ag_st_${i}", s.agent_status, ok_st)
-                                } else {
-                                    v.text("ag_v_${i}", sub_meta, mut_st)
+                    v.col("ag_wrap_${i}", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.xy(0.0, 5.0) }) { mut v =>
+                        v.row("ag_row_${i}", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+                            v.row("ag_hit_${i}", ui.Box { w: .Fill, gap: 10.0, style: hit_st, align: .Center }) { mut v =>
+                                radio_dot(p, mut v, "ag_dot_${i}", is_def)
+                                brand_monogram(p, mut v, "ag_bm_${i}", ag.name)
+                                v.col("ag_meta_${i}", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                    v.text("ag_n_${i}", ag.name, lbl_st)
+                                    if s.agent_status_idx == i && !s.agent_status.is_empty() {
+                                        let ast = st_status(p, mut v, s.agent_status)
+                                        v.text("ag_st_${i}", s.agent_status, ast)
+                                    } else {
+                                        v.text("ag_v_${i}", sub_meta, mut_st)
+                                    }
                                 }
                             }
-                            quiet_btn(p, mut v, "ag_mdl_${i}", if expanded { "收起" } else { "模型" }, .ToggleAgentEditor(i))
-                            quiet_btn(p, mut v, "ag_test_${i}", "测试", .TestAgent(i))
                             v.on_click(.SetAgentDefault(i))
+                            quiet_btn(p, mut v, "ag_mdl_${i}", if expanded { "收起" } else { "模型" }, .ToggleAgentEditor(i))
+                            quiet_btn(p, mut v, "ag_test_${i}", if s.busy_test_agent_idx == i { "测试中…" } else { "测试" }, .TestAgent(i))
                         }
 
                         if expanded {
@@ -1338,8 +1445,10 @@ fn draw_agents_section(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
         let cat_row_st = v.style(ui.Style {
             bg: .Some(p.card)
             hover_bg: .Some(p.surface)
+            pressed_bg: .Some(p.surface_press)
             border_w: 1.0
             border: .Some(p.border)
+            hover_border: .Some(p.border_hover)
             radius: 10.0
             pad: ui.Insets.xy(14.0, 10.0)
         })
@@ -1347,8 +1456,9 @@ fn draw_agents_section(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
             v.text("ct_lbl", if s.catalog_open { "收起全部 24 种支持工具" } else { "查看全部 24 种支持工具与安装命令" }, sec_st)
             v.spacer("ct_sp", .Fill, .Fixed(1.0))
             v.text("ct_arr", if s.catalog_open { "▴" } else { "▾" }, mut_st)
-            v.on_click(.ToggleAgentCatalog)
         }
+        v.on_click(.ToggleAgentCatalog)
+
         if s.catalog_open {
             let all = voco.presets.agent_presets()
             v.col("cat_card", ui.Box { w: .Fill, style: grp_st }) { mut v =>
@@ -1429,11 +1539,13 @@ fn draw_voice_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                             let m = s.local_asr_models[i]
                             let selected = s.cfg.local_asr_id == m.id
                             let size_txt = if m.size_mb > 0 { "${m.size_mb} MB" } else { "系统自带" }
-                            let meta_txt = if m.ready { "${m.source}  ·  ${size_txt}" } else { "${m.source}  ·  未就绪" }
+                            let meta_txt = if m.ready { "${m.source}  ·  ${size_txt}" } else { "${m.source}  ·  准备中…" }
                             let row_st = v.style(ui.Style {
+                                bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
                                 hover_bg: .Some(p.surface)
+                                pressed_bg: .Some(p.surface_press)
                                 radius: 6.0
-                                pad: ui.Insets.xy(2.0, 11.0)
+                                pad: ui.Insets.xy(4.0, 11.0)
                             })
                             v.row("lm_${i}", ui.Box { w: .Fill, gap: 10.0, style: row_st, align: .Center }) { mut v =>
                                 radio_dot(p, mut v, "lmd_${i}", selected)
@@ -1444,12 +1556,13 @@ fn draw_voice_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                                 if selected {
                                     v.text("lm_act_${i}", "使用中", ok_st)
                                 }
-                                v.on_click(.SelectLocalAsr(i))
                             }
+                            v.on_click(.SelectLocalAsr(i))
                         }
                     }
                     if !s.local_asr_status.is_empty() {
-                        caption(p, mut v, "loc_stat", s.local_asr_status)
+                        let lst = st_status(p, mut v, s.local_asr_status)
+                        v.text("loc_stat", s.local_asr_status, lst)
                     } else {
                         caption(p, mut v, "loc_cap", "会自动发现 Sip、SubCast、Rockshot 和本机已安装的离线模型。")
                     }
@@ -1458,7 +1571,7 @@ fn draw_voice_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                 // Vocabulary & AI Proofread
                 v.col("voc_sec", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
                     group_label(p, mut v, "voc_lbl", "词库与精校")
-                    v.col("voc_card", ui.Box { w: .Fill, gap: 12.0, style: card_st }) { mut v =>
+                    v.col("voc_card", ui.Box { w: .Fill, gap: 10.0, style: card_st }) { mut v =>
                         v.col("voc_fc", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
                             v.text("voc_t", "个人词库与替换（支持 原词=>新词）", sec_st)
                             v.field("asr_terms", "Voco, DeepSeek, 维可=>Voco", s.edit_asr_terms, ui.FieldSpec { style: fld_st, h: .Fixed(32.0) }) { move val =>
@@ -1466,17 +1579,11 @@ fn draw_voice_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                             }
                         }
                         divider(p, mut v, "vd1")
-                        v.row("pf_row", ui.Box { w: .Fill, align: .Center }) { mut v =>
-                            v.col("pf_meta", ui.Box { gap: 2.0 }) { mut v =>
-                                v.text("pf_lbl", "识别后 AI 精校", lbl_st)
-                                v.text("pf_sub", "用当前 AI 模型修正标点和同音错字", mut_st)
-                            }
-                            v.spacer("pf_sp", .Fill, .Fixed(1.0))
-                            toggle_switch(p, mut v, "pf_tog", s.cfg.asr_proofread, .ToggleAsrProofread)
-                        }
+                        toggle_row(p, mut v, "pf_row", "识别后 AI 精校", "用当前 AI 模型修正标点和同音错字", s.cfg.asr_proofread, .ToggleAsrProofread)
                         v.row("voc_act", ui.Box { w: .Fill, align: .Center }) { mut v =>
                             if !s.asr_status.is_empty() {
-                                v.text("asr_stat_l", s.asr_status, ok_st)
+                                let ast = st_status(p, mut v, s.asr_status)
+                                v.text("asr_stat_l", s.asr_status, ast)
                             }
                             v.spacer("va_sp", .Fill, .Fixed(1.0))
                             primary_btn(p, mut v, "save_asr_l", "保存设置", .SaveAsr)
@@ -1540,7 +1647,8 @@ fn draw_voice_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                         }
                         v.row("asr_act", ui.Box { w: .Fill, align: .Center }) { mut v =>
                             if !s.asr_status.is_empty() {
-                                v.text("asr_stat_c", s.asr_status, ok_st)
+                                let ast = st_status(p, mut v, s.asr_status)
+                                v.text("asr_stat_c", s.asr_status, ast)
                             }
                             v.spacer("aa_sp2", .Fill, .Fixed(1.0))
                             primary_btn(p, mut v, "save_asr_c", "保存并启用", .SaveAsr)
@@ -1616,7 +1724,8 @@ fn draw_voice_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                     }
                     v.row("tts_act", ui.Box { w: .Fill, align: .Center }) { mut v =>
                         if !s.tts_status.is_empty() {
-                            v.text("tts_stat", s.tts_status, ok_st)
+                            let tst = st_status(p, mut v, s.tts_status)
+                            v.text("tts_stat", s.tts_status, tst)
                         }
                         v.spacer("ta_sp", .Fill, .Fixed(1.0))
                         primary_btn(p, mut v, "save_tts", "保存", .SaveTts)
@@ -1656,8 +1765,8 @@ fn draw_about_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                 let im_st = v.style(ui.Style { radius: 14.0, clip_children: true })
                 v.row("ab_logo_hit", ui.Box { w: .Fixed(60.0), h: .Fixed(60.0) }) { mut v =>
                     v.image_styled("ab_icon", ui.Size { w: 60.0, h: 60.0 }, icon, im_st)
-                    v.on_click(.TapAboutLogo)
                 }
+                v.on_click(.TapAboutLogo)
             }
             v.row("ab_trow", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 v.text("ab_name", "Voco", brand_st)
@@ -1724,5 +1833,158 @@ pub fn draw(s: voco.AppState, mut v: ui.View<voco.Msg>) {
                 }
             }
         }
+    }
+}
+
+test "mode cards, toggle rows, and list rows are clickable across their full bounds" {
+    // 1. Voice ASR mode card (am_cld) — top-left corner and center both trigger SetAsrModeCloud(true)
+    let scene = ui.Scene.new<voco.Msg>(520.0, 960.0)
+    let st = voco.AppState { tab: .Voice, voice_tab: .Asr }
+    st.cfg.asr_mode = "local"
+    st.local_asr_models = [
+        voco.local_asr.LocalAsrModel { id: "m0", name: "SenseVoice", engine: "sensevoice-onnx", path: "", runner_path: "builtin", size_mb: 230, source: "内置", ready: true },
+        voco.local_asr.LocalAsrModel { id: "m1", name: "Paraformer", engine: "paraformer", path: "/tmp/p.gguf", runner_path: "/tmp/c", size_mb: 122, source: "Sip", ready: true },
+    ]
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = scene.step_with(st, mut shell, text, draw)
+    let am_cld_id = ui.Id.root().child("root").child("body").child("body_inner").child("voice").child("asr_modes").child("am_cld")
+    let r = scene.rect_of(am_cld_id)
+    assert(r is .Some(_))
+    if r is .Some(rect) {
+        let tape = ui.Tape { steps: [
+            ui.Input.Move { x: rect.x + 6.0, y: rect.y + 6.0 },
+            ui.Input.Down { x: rect.x + 6.0, y: rect.y + 6.0 },
+            ui.Input.Up { x: rect.x + 6.0, y: rect.y + 6.0 },
+        ] }
+        let _ = tape.run_with(mut scene, mut st, mut shell, text, draw, |mut s, move m, move cmds| {
+            if m is .SetAsrModeCloud(true) { s.cfg.asr_mode = "cloud" }
+            move cmds
+        })
+        assert(st.cfg.asr_mode == "cloud")
+
+        // Reset and test center click too
+        st.cfg.asr_mode = "local"
+        let _ = scene.step_with(st, mut shell, text, draw)
+        let tape2 = ui.Tape { steps: [
+            ui.Input.Move { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 },
+            ui.Input.Down { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 },
+            ui.Input.Up { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 },
+        ] }
+        let _ = tape2.run_with(mut scene, mut st, mut shell, text, draw, |mut s, move m, move cmds| {
+            if m is .SetAsrModeCloud(true) { s.cfg.asr_mode = "cloud" }
+            move cmds
+        })
+        assert(st.cfg.asr_mode == "cloud")
+    }
+
+    // 2. Local ASR model row (lm_1) — clicking left side selects model 1
+    st.cfg.asr_mode = "local"
+    st.cfg.local_asr_id = "m0"
+    scene.invalidate()
+    let _ = scene.step_with(st, mut shell, text, draw)
+    let lm1_id = ui.Id.root().child("root").child("body").child("body_inner").child("voice").child("loc_sec").child("loc_card").child("lm_1")
+    if scene.rect_of(lm1_id) is .Some(rect) {
+        let tape = ui.Tape { steps: [
+            ui.Input.Move { x: rect.x + 12.0, y: rect.y + rect.h * 0.5 },
+            ui.Input.Down { x: rect.x + 12.0, y: rect.y + rect.h * 0.5 },
+            ui.Input.Up { x: rect.x + 12.0, y: rect.y + rect.h * 0.5 },
+        ] }
+        let _ = tape.run_with(mut scene, mut st, mut shell, text, draw, |mut s, move m, move cmds| {
+            if m is .SelectLocalAsr(1) { s.cfg.local_asr_id = "m1" }
+            move cmds
+        })
+        assert(st.cfg.local_asr_id == "m1")
+    } else {
+        assert(false)
+    }
+
+    // 3. Models mode card (mc_cli) — top-left & center switch to Agents
+    st.tab = .Models
+    st.model_tab = .Api
+    scene.invalidate()
+    let _ = scene.step_with(st, mut shell, text, draw)
+    let mc_cli_id = ui.Id.root().child("root").child("body").child("body_inner").child("models").child("m_modes").child("mc_cli")
+    if scene.rect_of(mc_cli_id) is .Some(rect) {
+        let tape = ui.Tape { steps: [
+            ui.Input.Move { x: rect.x + 8.0, y: rect.y + 8.0 },
+            ui.Input.Down { x: rect.x + 8.0, y: rect.y + 8.0 },
+            ui.Input.Up { x: rect.x + 8.0, y: rect.y + 8.0 },
+        ] }
+        let _ = tape.run_with(mut scene, mut st, mut shell, text, draw, |mut s, move m, move cmds| {
+            if m is .SelectModelSub(.Agents) { s.model_tab = .Agents }
+            move cmds
+        })
+        assert(st.model_tab is .Agents)
+    } else {
+        assert(false)
+    }
+
+    // 4. Agent row hit body selects agent while 模型 button toggles editor
+    st.agents = [voco.agents.DetectedAgent {
+        id: "cli-claude"
+        name: "Claude Code"
+        exe: "claude"
+        path: "/usr/local/bin/claude"
+        version: "2.1.0"
+        custom_path: false
+        status: "ok"
+        login_cmd: "claude"
+        install_cmd: ""
+    }]
+    st.cfg.default_provider = "deepseek"
+    st.expanded_agent_idx = 999
+    scene.invalidate()
+    let _ = scene.step_with(st, mut shell, text, draw)
+    let ag_hit_id = ui.Id.root().child("root").child("body").child("body_inner").child("models").child("ag_sec").child("ag_card").child("ag_wrap_0").child("ag_row_0").child("ag_hit_0")
+    let ag_mdl_id = ui.Id.root().child("root").child("body").child("body_inner").child("models").child("ag_sec").child("ag_card").child("ag_wrap_0").child("ag_row_0").child("ag_mdl_0")
+    if scene.rect_of(ag_hit_id) is .Some(rect) {
+        let tape = ui.Tape { steps: [
+            ui.Input.Move { x: rect.x + 12.0, y: rect.y + rect.h * 0.5 },
+            ui.Input.Down { x: rect.x + 12.0, y: rect.y + rect.h * 0.5 },
+            ui.Input.Up { x: rect.x + 12.0, y: rect.y + rect.h * 0.5 },
+        ] }
+        let _ = tape.run_with(mut scene, mut st, mut shell, text, draw, |mut s, move m, move cmds| {
+            if m is .SetAgentDefault(0) { s.cfg.default_provider = "cli-claude" }
+            move cmds
+        })
+        assert(st.cfg.default_provider == "cli-claude")
+    } else {
+        assert(false)
+    }
+    if scene.rect_of(ag_mdl_id) is .Some(rect) {
+        let tape = ui.Tape { steps: [
+            ui.Input.Move { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 },
+            ui.Input.Down { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 },
+            ui.Input.Up { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 },
+        ] }
+        let _ = tape.run_with(mut scene, mut st, mut shell, text, draw, |mut s, move m, move cmds| {
+            if m is .ToggleAgentEditor(0) { s.expanded_agent_idx = 0 }
+            move cmds
+        })
+        assert(st.expanded_agent_idx == 0)
+    } else {
+        assert(false)
+    }
+
+    // 5. Basic toggle row (fl_row) — clicking left label area toggles Flick
+    st.tab = .Basic
+    st.cfg.flick_enabled = true
+    scene.invalidate()
+    let _ = scene.step_with(st, mut shell, text, draw)
+    let fl_id = ui.Id.root().child("root").child("body").child("body_inner").child("basic").child("trig_sec").child("trig_card").child("fl_row")
+    if scene.rect_of(fl_id) is .Some(rect) {
+        let tape = ui.Tape { steps: [
+            ui.Input.Move { x: rect.x + 12.0, y: rect.y + rect.h * 0.5 },
+            ui.Input.Down { x: rect.x + 12.0, y: rect.y + rect.h * 0.5 },
+            ui.Input.Up { x: rect.x + 12.0, y: rect.y + rect.h * 0.5 },
+        ] }
+        let _ = tape.run_with(mut scene, mut st, mut shell, text, draw, |mut s, move m, move cmds| {
+            if m is .ToggleFlick { s.cfg.flick_enabled = !s.cfg.flick_enabled }
+            move cmds
+        })
+        assert(!st.cfg.flick_enabled)
+    } else {
+        assert(false)
     }
 }

@@ -111,6 +111,37 @@ fn apply_app_icon(s: AppState) needs { voco.bridge.VocoMac } {
     }
 }
 
+fn format_elapsed(start_ns: u64) -> str {
+    let end_ns = std.perf.now_ns()
+    let diff_ms = if end_ns > start_ns { (end_ns - start_ns) / 1_000_000u64 } else { 0u64 }
+    if diff_ms >= 1000 {
+        let sec = diff_ms / 1000u64
+        let tenth = (diff_ms % 1000u64) / 100u64
+        "${sec}.${tenth}s"
+    } else {
+        "${diff_ms}ms"
+    }
+}
+
+fn refresh_configured_llm_ids(mut s: AppState) needs { voco.bridge.VocoMac } {
+    let list = voco.presets.llm_presets()
+    let out: Vec<str> = []
+    for i in 0..list.len() {
+        let pid = list[i].id
+        if voco.bridge.kc_has("llm.${pid}") || (pid == "deepseek" && voco.bridge.kc_has("asr.deepseek")) {
+            out.push(pid.clone())
+        }
+    }
+    s.configured_llm_ids = move out
+}
+
+fn is_llm_configured_cached(s: AppState, id: str) -> bool {
+    for i in 0..s.configured_llm_ids.len() {
+        if s.configured_llm_ids[i] == id { return true }
+    }
+    false
+}
+
 fn load_llm_draft(mut s: AppState, idx: u64) needs { voco.bridge.VocoMac } {
     let provs = voco.presets.llm_presets()
     let safe_idx = if idx < provs.len() { idx } else { 0u64 }
@@ -458,9 +489,17 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 return move cmds
             }
             let bits = voco.bridge.VocoMac.get_status_code()
+            let prev_sv = s.sv_ready
             s.has_mic = (bits & 1) != 0
             s.has_ax = (bits & 2) != 0
             s.sv_ready = (bits & 4) != 0
+            if s.sv_ready && !prev_sv {
+                for i in 0..s.local_asr_models.len() {
+                    if s.local_asr_models[i].id == "sensevoice-builtin" {
+                        s.local_asr_models[i].ready = true
+                    }
+                }
+            }
             if s.copied_install_ticks > 0 {
                 s.copied_install_ticks -= 1
                 if s.copied_install_ticks == 0 { s.copied_install_idx = 999 }
@@ -485,8 +524,40 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .SelectModelSub(sub) => {
             s.model_tab = sub
-            if sub is .Agents && s.agents.is_empty() {
-                s.agents = voco.agents.scan_agents(s.cfg)
+            if sub is .Agents {
+                if s.agents.is_empty() {
+                    s.agents = voco.agents.scan_agents(s.cfg)
+                }
+                if !s.cfg.default_provider.starts_with("cli-") && !s.agents.is_empty() {
+                    let ag_id = s.agents[0].id.clone()
+                    s.cfg.default_provider = ag_id.clone()
+                    s.cfg.default_model = voco.config.effective_agent_model(s.cfg, ag_id)
+                    let _ = voco.config.save(s.cfg)
+                }
+            } else if s.cfg.default_provider.starts_with("cli-") {
+                let provs = voco.presets.llm_presets()
+                let idx = if s.selected_llm_idx < provs.len() { s.selected_llm_idx } else { 0u64 }
+                let pid = provs[idx].id.clone()
+                s.cfg.default_provider = pid.clone()
+                s.cfg.default_model = voco.config.effective_provider_model(s.cfg, pid)
+                let _ = voco.config.save(s.cfg)
+            }
+        }
+        .JumpToEngine(target) => {
+            if target == 0 {
+                s.tab = .Voice
+                s.voice_tab = .Asr
+                if s.local_asr_models.is_empty() {
+                    s.local_asr_models = voco.local_asr.scan_local_asr_models(s.res_dir, s.sv_ready)
+                }
+            } else if target == 1 {
+                s.tab = .Models
+                if s.agents.is_empty() {
+                    s.agents = voco.agents.scan_agents(s.cfg)
+                }
+            } else {
+                s.tab = .Voice
+                s.voice_tab = .Tts
             }
         }
         .ToggleEnabled => {
@@ -517,7 +588,10 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 cmds.after(std.time.Duration { ns: 1_500_000_000 }, .ClearCopied)
             }
         }
-        .ClearCopied => s.copied = false
+        .ClearCopied => {
+            s.copied = false
+            s.copied_history_idx = 999
+        }
         .ToggleSpeakLast => {
             if s.speaking && s.speaking_voice == "__last__" {
                 voco.bridge.VocoMac.tts_stop()
@@ -532,32 +606,58 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             voco.bridge.VocoMac.retry_last_audio()
         }
         .PolishLastText => {
+            if !s.last_text.is_empty() && !s.busy_dictate_ai {
+                s.busy_dictate_ai = true
+                s.dictate_status = "正在润色…"
+                cmds.after(std.time.Duration { ns: 16_000_000 }, .ExecPolishLastText)
+            }
+        }
+        .ExecPolishLastText => {
             if !s.last_text.is_empty() {
+                let t0 = std.perf.now_ns()
                 let app_ctx = if s.cfg.app_aware { s.last_app_ctx.clone() } else { "" }
-                match run_llm_call(mut s, .Polish, s.last_text, "", app_ctx) {
+                let res = run_llm_call(mut s, .Polish, s.last_text, "", app_ctx)
+                let el = format_elapsed(t0)
+                s.busy_dictate_ai = false
+                match res {
                     .Ok(out) => {
                         s.last_text = out.clone()
                         s.history.save(out)
                         sync_history(s)
                         voco.bridge.with_cstr(s.last_text) { cs => voco.bridge.VocoMac.clipboard_set(cs) }
-                        s.dictate_status = "✓ 已润色并复制"
+                        s.dictate_status = "✓ 已润色并复制 · ${el}"
                     }
                     .Err(err) => s.dictate_status = err
                 }
+            } else {
+                s.busy_dictate_ai = false
             }
         }
         .TranslateLastText => {
+            if !s.last_text.is_empty() && !s.busy_dictate_ai {
+                s.busy_dictate_ai = true
+                s.dictate_status = "正在翻译…"
+                cmds.after(std.time.Duration { ns: 16_000_000 }, .ExecTranslateLastText)
+            }
+        }
+        .ExecTranslateLastText => {
             if !s.last_text.is_empty() {
-                match run_llm_call(mut s, .Translate, s.last_text, "", "") {
+                let t0 = std.perf.now_ns()
+                let res = run_llm_call(mut s, .Translate, s.last_text, "", "")
+                let el = format_elapsed(t0)
+                s.busy_dictate_ai = false
+                match res {
                     .Ok(out) => {
                         s.last_text = out.clone()
                         s.history.save(out)
                         sync_history(s)
                         voco.bridge.with_cstr(s.last_text) { cs => voco.bridge.VocoMac.clipboard_set(cs) }
-                        s.dictate_status = "✓ 已翻译并复制"
+                        s.dictate_status = "✓ 已翻译并复制 · ${el}"
                     }
                     .Err(err) => s.dictate_status = err
                 }
+            } else {
+                s.busy_dictate_ai = false
             }
         }
         .CopyHistoryAt(i) => {
@@ -566,6 +666,7 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 voco.bridge.with_cstr(txt) { cs => voco.bridge.VocoMac.clipboard_set(cs) }
                 s.last_text = txt.clone()
                 s.copied = true
+                s.copied_history_idx = i
                 cmds.after(std.time.Duration { ns: 1_500_000_000 }, .ClearCopied)
             }
         }
@@ -696,6 +797,7 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 load_llm_draft(mut s, 0)
                 load_asr_draft(mut s, 2)
                 load_tts_draft(mut s, 3)
+                refresh_configured_llm_ids(mut s)
                 s.llm_status = "✓ 已切换全局为 DeepSeek"
             } else {
                 s.cfg.default_provider = "deepseek"
@@ -738,13 +840,25 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             }
         }
         .TestAgent(i) => {
+            if i < s.agents.len() && s.busy_test_agent_idx == 999 {
+                s.busy_test_agent_idx = i
+                s.agent_status_idx = i
+                s.agent_status = "正在测试…"
+                cmds.after(std.time.Duration { ns: 16_000_000 }, .ExecTestAgent(i))
+            }
+        }
+        .ExecTestAgent(i) => {
+            s.busy_test_agent_idx = 999
             if i < s.agents.len() {
+                let t0 = std.perf.now_ns()
                 let ag = s.agents[i]
                 let mdl = voco.config.effective_agent_model(s.cfg, ag.id)
                 let eff = voco.config.effective_agent_effort(s.cfg, ag.id)
+                let res = voco.agents.run_agent_prompt(ag.path, ag.id, mdl, eff, "Reply OK only.")
+                let el = format_elapsed(t0)
                 s.agent_status_idx = i
-                match voco.agents.run_agent_prompt(ag.path, ag.id, mdl, eff, "Reply OK only.") {
-                    .Ok(_) => s.agent_status = "✓ 连接正常"
+                match res {
+                    .Ok(_) => s.agent_status = "✓ 连接正常 · ${el}"
                     .Err(e) => s.agent_status = e
                 }
             }
@@ -857,6 +971,15 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             if !clip.is_empty() { s.edit_asr_key = clip }
         }
         .FetchProviderModels => {
+            if !s.busy_fetch_models {
+                s.busy_fetch_models = true
+                s.fetch_models_status = "正在拉取…"
+                cmds.after(std.time.Duration { ns: 16_000_000 }, .ExecFetchProviderModels)
+            }
+        }
+        .ExecFetchProviderModels => {
+            s.busy_fetch_models = false
+            let t0 = std.perf.now_ns()
             let provs = voco.presets.llm_presets()
             let cur = provs[s.selected_llm_idx]
             match voco.services.models_endpoint(s.edit_llm_base, s.edit_llm_protocol) {
@@ -873,6 +996,7 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                         "Accept: application/json"
                     }
                     let (status, body) = voco.bridge.http_get(url, headers, 15)
+                    let el = format_elapsed(t0)
                     let is_gem = cur.id == "google-gemini" || s.edit_llm_base.contains("generativelanguage.googleapis.com")
                     match voco.services.parse_models_catalog(status, body, is_gem) {
                         .Ok(list) => {
@@ -880,10 +1004,30 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                             s.fetched_models = move list
                             s.fetched_provider_id = cur.id.clone()
                             s.edit_model_search = ""
-                            s.fetch_models_status = if cnt > 0 { "✓ 已拉取 ${cnt} 个模型" } else { "接口已连通，未返回模型列表" }
+                            s.fetch_models_status = if cnt > 0 { "✓ 已拉取 ${cnt} 个模型 · ${el}" } else { "接口已连通，未返回模型列表" }
                         }
                         .Err(e) => s.fetch_models_status = e
                     }
+                }
+            }
+        }
+        .SelectApiProviderDefault(i) => {
+            let provs = voco.presets.llm_presets()
+            if i < provs.len() {
+                let p = provs[i]
+                let ready = !p.needs_key || is_llm_configured_cached(s, p.id)
+                if ready {
+                    let mdl = voco.config.effective_provider_model(s.cfg, p.id)
+                    s.cfg.default_provider = p.id.clone()
+                    s.cfg.default_model = mdl
+                    let _ = voco.config.save(s.cfg)
+                    load_llm_draft(mut s, i)
+                    s.llm_status = "✓ 已切换为 ${p.name}"
+                } else {
+                    load_llm_draft(mut s, i)
+                    s.provider_view_mode = 2
+                    s.fetch_models_status = ""
+                    s.edit_model_search = ""
                 }
             }
         }
@@ -950,11 +1094,21 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                         s.cfg.default_model = mdl
                     }
                     let _ = voco.config.save(s.cfg)
+                    refresh_configured_llm_ids(mut s)
                     s.llm_status = if set_def { "✓ 已保存并设为默认" } else { "✓ 已保存" }
                 }
             }
         }
         .TestLlm => {
+            if !s.busy_test_llm {
+                s.busy_test_llm = true
+                s.llm_status = "正在测试…"
+                cmds.after(std.time.Duration { ns: 16_000_000 }, .ExecTestLlm)
+            }
+        }
+        .ExecTestLlm => {
+            s.busy_test_llm = false
+            let t0 = std.perf.now_ns()
             let provs = voco.presets.llm_presets()
             let cur = provs[s.selected_llm_idx]
             let prev_def = s.cfg.default_provider.clone()
@@ -966,6 +1120,7 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 let _ = voco.bridge.kc_set("llm.${cur.id}", k)
                 s.llm_has_key = true
                 s.edit_llm_key = ""
+                refresh_configured_llm_ids(mut s)
             }
             voco.config.upsert_provider(mut s.cfg, voco.config.SavedProvider {
                 id: cur.id.clone()
@@ -976,10 +1131,11 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 effort: ""
             })
             let res = run_llm_call(mut s, .Ping, "OK", "", "")
+            let el = format_elapsed(t0)
             s.cfg.default_provider = prev_def
             s.cfg.default_model = prev_mdl
             match res {
-                .Ok(_) => s.llm_status = "✓ 连接成功"
+                .Ok(_) => s.llm_status = "✓ 连接成功 · ${el}"
                 .Err(e) => s.llm_status = e
             }
         }
@@ -988,6 +1144,7 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             let cur = provs[s.selected_llm_idx]
             let _ = voco.bridge.kc_del("llm.${cur.id}")
             s.llm_has_key = false
+            refresh_configured_llm_ids(mut s)
             s.llm_status = "已清除密钥"
         }
         .SetAsrModeCloud(is_cloud) => {
@@ -1025,6 +1182,7 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 s.cfg.asr_model = s.edit_asr_model.trim().clone()
                 s.cfg.asr_workspace = s.edit_asr_ws.trim().clone()
                 let _ = voco.config.save(s.cfg)
+                refresh_configured_llm_ids(mut s)
                 sync_native(s)
                 s.asr_status = "✓ 已保存并启用"
             }
@@ -1034,6 +1192,7 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             let cur = presets[s.selected_asr_idx]
             let _ = voco.bridge.kc_del("asr.${cur.id}")
             s.asr_has_key = false
+            refresh_configured_llm_ids(mut s)
             s.asr_status = "已清除密钥"
         }
         .SelectTtsEngine(i) => load_tts_draft(mut s, i)
@@ -1246,6 +1405,7 @@ pub fn main() -> u8 {
             if llm_list[i].id == state.cfg.default_provider { llm_idx = i; break }
         }
         load_llm_draft(mut state, llm_idx)
+        refresh_configured_llm_ids(mut state)
 
         let asr_list = voco.presets.asr_presets()
         let asr_idx = 1u64
