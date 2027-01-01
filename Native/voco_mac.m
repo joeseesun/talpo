@@ -298,35 +298,157 @@ static void voco_pb_restore(NSArray<NSPasteboardItem *> *items, NSPasteboard *pb
     if (items.count > 0) [pb writeObjects:items];
 }
 
+static CGPoint voco_cg_point_from_cocoa(NSPoint cocoaPt) {
+    NSArray<NSScreen *> *screens = [NSScreen screens];
+    CGFloat maxY = screens.count > 0 ? NSMaxY(screens.firstObject.frame) : 0.0;
+    return CGPointMake(cocoaPt.x, maxY - cocoaPt.y);
+}
+
+static NSString *voco_ax_string_attr(AXUIElementRef el, CFStringRef key) {
+    if (!el) return nil;
+    CFTypeRef val = NULL;
+    NSString *out = nil;
+    if (AXUIElementCopyAttributeValue(el, key, &val) == kAXErrorSuccess && val) {
+        if (CFGetTypeID(val) == CFStringGetTypeID()) {
+            out = [(__bridge NSString *)val copy];
+        }
+        CFRelease(val);
+    }
+    return out;
+}
+
+static BOOL voco_ax_bool_attr(AXUIElementRef el, CFStringRef key, BOOL *outVal) {
+    if (!el) return NO;
+    CFTypeRef val = NULL;
+    BOOL ok = NO;
+    if (AXUIElementCopyAttributeValue(el, key, &val) == kAXErrorSuccess && val) {
+        if (CFGetTypeID(val) == CFBooleanGetTypeID()) {
+            if (outVal) *outVal = CFBooleanGetValue((CFBooleanRef)val) ? YES : NO;
+            ok = YES;
+        }
+        CFRelease(val);
+    }
+    return ok;
+}
+
+static AXUIElementRef voco_ax_element_attr(AXUIElementRef el, CFStringRef key) {
+    if (!el) return NULL;
+    CFTypeRef val = NULL;
+    if (AXUIElementCopyAttributeValue(el, key, &val) == kAXErrorSuccess && val) {
+        if (CFGetTypeID(val) == AXUIElementGetTypeID()) {
+            return (AXUIElementRef)val;
+        }
+        CFRelease(val);
+    }
+    return NULL;
+}
+
+static pid_t voco_ax_pid(AXUIElementRef el) {
+    if (!el) return 0;
+    pid_t pid = 0;
+    if (AXUIElementGetPid(el, &pid) != kAXErrorSuccess) return 0;
+    return pid;
+}
+
+static BOOL voco_ax_rect(AXUIElementRef el, CGRect *outRect) {
+    if (!el) return NO;
+    CFTypeRef posRef = NULL, sizeRef = NULL;
+    BOOL ok = NO;
+    if (AXUIElementCopyAttributeValue(el, CFSTR("AXPosition"), &posRef) == kAXErrorSuccess &&
+        AXUIElementCopyAttributeValue(el, CFSTR("AXSize"), &sizeRef) == kAXErrorSuccess &&
+        posRef && sizeRef &&
+        CFGetTypeID(posRef) == AXValueGetTypeID() &&
+        CFGetTypeID(sizeRef) == AXValueGetTypeID()) {
+        CGPoint pt = CGPointZero;
+        CGSize sz = CGSizeZero;
+        if (AXValueGetValue((AXValueRef)posRef, kAXValueTypeCGPoint, &pt) &&
+            AXValueGetValue((AXValueRef)sizeRef, kAXValueTypeCGSize, &sz) &&
+            sz.width > 0.0 && sz.height > 0.0) {
+            if (outRect) *outRect = CGRectMake(pt.x, pt.y, sz.width, sz.height);
+            ok = YES;
+        }
+    }
+    if (posRef) CFRelease(posRef);
+    if (sizeRef) CFRelease(sizeRef);
+    return ok;
+}
+
+static BOOL voco_ax_is_barrier_role(NSString *role) {
+    if (!role.length) return NO;
+    static NSSet<NSString *> *barriers = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        barriers = [NSSet setWithObjects:
+            @"AXApplication", @"AXWindow", @"AXButton", @"AXMenuItem",
+            @"AXMenuBarItem", @"AXMenu", @"AXMenuBar", @"AXLink",
+            @"AXToolbar", @"AXTab", @"AXCheckBox", @"AXRadioButton",
+            @"AXPopUpButton", @"AXSlider", @"AXImage", @"AXDockItem",
+            @"AXScrollBar", nil];
+    });
+    return [barriers containsObject:role];
+}
+
+static BOOL voco_ax_is_input_role(NSString *role) {
+    if (!role.length) return NO;
+    static NSSet<NSString *> *inputs = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        inputs = [NSSet setWithObjects:
+            @"AXTextArea", @"AXTextField", @"AXComboBox", @"AXSearchField", nil];
+    });
+    return [inputs containsObject:role];
+}
+
+static BOOL voco_is_terminal_bundle(NSString *bid) {
+    if (!bid.length) return NO;
+    static NSSet<NSString *> *terminals = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        terminals = [NSSet setWithObjects:
+            @"com.apple.Terminal", @"com.googlecode.iterm2",
+            @"dev.warp.Warp-Stable", @"com.mitchellh.ghostty",
+            @"net.kovidgoyal.kitty", @"org.alacritty",
+            @"com.github.wez.wezterm", @"com.raphaelamorim.rio",
+            @"co.zeit.hyper", nil];
+    });
+    return [terminals containsObject:bid];
+}
+
 static BOOL voco_is_protected_ax(AXUIElementRef el) {
     if (!el) return NO;
-    CFTypeRef sub = NULL, role = NULL, prot = NULL;
-    BOOL res = NO;
-    if (AXUIElementCopyAttributeValue(el, CFSTR("AXSubrole"), &sub) == kAXErrorSuccess && sub) {
-        if (CFGetTypeID(sub) == CFStringGetTypeID() && CFEqual(sub, CFSTR("AXSecureTextField"))) res = YES;
-        CFRelease(sub);
-    }
-    if (!res && AXUIElementCopyAttributeValue(el, CFSTR("AXRole"), &role) == kAXErrorSuccess && role) {
-        if (CFGetTypeID(role) == CFStringGetTypeID() && CFEqual(role, CFSTR("AXSecureTextField"))) res = YES;
-        CFRelease(role);
-    }
-    if (!res && AXUIElementCopyAttributeValue(el, CFSTR("AXProtectedContent"), &prot) == kAXErrorSuccess && prot) {
-        if (CFGetTypeID(prot) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)prot)) res = YES;
-        CFRelease(prot);
-    }
-    return res;
+    NSString *sub = voco_ax_string_attr(el, CFSTR("AXSubrole"));
+    if ([sub isEqualToString:@"AXSecureTextField"]) return YES;
+    NSString *role = voco_ax_string_attr(el, CFSTR("AXRole"));
+    if ([role isEqualToString:@"AXSecureTextField"]) return YES;
+    BOOL prot = NO;
+    if (voco_ax_bool_attr(el, CFSTR("AXProtectedContent"), &prot) && prot) return YES;
+    return NO;
+}
+
+static BOOL voco_ax_is_blocked(AXUIElementRef el) {
+    if (!el) return YES;
+    if (voco_is_protected_ax(el)) return YES;
+    BOOL enabled = YES;
+    if (voco_ax_bool_attr(el, CFSTR("AXEnabled"), &enabled) && !enabled) return YES;
+    NSString *role = voco_ax_string_attr(el, CFSTR("AXRole"));
+    return voco_ax_is_barrier_role(role);
 }
 
 static AXUIElementRef voco_focused_ax(pid_t pid) {
+    if (pid <= 0) return NULL;
     AXUIElementRef app = AXUIElementCreateApplication(pid);
-    AXUIElementSetMessagingTimeout(app, 0.2);
-    CFTypeRef focused = NULL;
-    AXError err = AXUIElementCopyAttributeValue(app, CFSTR("AXFocusedUIElement"), &focused);
+    AXUIElementSetMessagingTimeout(app, 0.15);
+    AXUIElementRef focused = voco_ax_element_attr(app, CFSTR("AXFocusedUIElement"));
     CFRelease(app);
-    if (err == kAXErrorSuccess && focused && CFGetTypeID(focused) == AXUIElementGetTypeID()) {
-        return (AXUIElementRef)focused;
+    if (focused) return focused;
+    AXUIElementRef sys = AXUIElementCreateSystemWide();
+    AXUIElementSetMessagingTimeout(sys, 0.15);
+    AXUIElementRef sysFocused = voco_ax_element_attr(sys, CFSTR("AXFocusedUIElement"));
+    CFRelease(sys);
+    if (sysFocused) {
+        if (voco_ax_pid(sysFocused) == pid) return sysFocused;
+        CFRelease(sysFocused);
     }
-    if (focused) CFRelease(focused);
     return NULL;
 }
 
@@ -339,18 +461,245 @@ static BOOL voco_is_protected_focused(pid_t pid) {
 }
 
 static NSMutableSet<NSNumber *> *g_ax_prepared = nil;
+static NSLock *g_ax_prep_lock = nil;
 
 static void voco_prepare_web_ax(pid_t pid) {
     if (pid <= 0 || pid == getpid()) return;
-    if (!g_ax_prepared) g_ax_prepared = [NSMutableSet set];
+    static NSSet<NSString *> *skipped = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        g_ax_prep_lock = [[NSLock alloc] init];
+        g_ax_prepared = [NSMutableSet set];
+        skipped = [NSSet setWithObjects:
+            @"com.apple.finder", @"com.apple.dock",
+            @"com.apple.WindowManager", @"com.apple.controlcenter",
+            @"com.apple.notificationcenterui", nil];
+    });
+    NSRunningApplication *running = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSString *bid = running.bundleIdentifier ?: @"";
+    if (bid.length > 0 && [skipped containsObject:bid]) return;
     NSNumber *key = @(pid);
-    if ([g_ax_prepared containsObject:key]) return;
-    [g_ax_prepared addObject:key];
+    [g_ax_prep_lock lock];
+    BOOL seen = [g_ax_prepared containsObject:key];
+    if (!seen) [g_ax_prepared addObject:key];
+    [g_ax_prep_lock unlock];
+    if (seen) return;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(app, 0.12);
+    BOOL manual = NO;
+    if (!voco_ax_bool_attr(app, CFSTR("AXManualAccessibility"), &manual) || !manual) {
+        AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+    }
+    BOOL enhanced = NO;
+    if (!voco_ax_bool_attr(app, CFSTR("AXEnhancedUserInterface"), &enhanced) || !enhanced) {
+        AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+    }
+    CFRelease(app);
+}
+
+static AXUIElementRef voco_ax_editable_ancestor(AXUIElementRef item) {
+    if (!item) return NULL;
+    pid_t itemPid = voco_ax_pid(item);
+    AXUIElementRef cur = (AXUIElementRef)CFRetain(item);
+    AXUIElementRef possible = NULL;
+    for (int i = 0; i < 12 && cur; i++) {
+        if (voco_is_protected_ax(cur)) {
+            CFRelease(cur);
+            if (possible) CFRelease(possible);
+            return NULL;
+        }
+        BOOL enabled = YES;
+        if (voco_ax_bool_attr(cur, CFSTR("AXEnabled"), &enabled) && !enabled) {
+            CFRelease(cur);
+            if (possible) CFRelease(possible);
+            return NULL;
+        }
+        NSString *role = voco_ax_string_attr(cur, CFSTR("AXRole"));
+        if (voco_ax_is_barrier_role(role)) break;
+        BOOL isEditable = NO;
+        BOOL hasEditable = voco_ax_bool_attr(cur, CFSTR("AXEditable"), &isEditable);
+        if (voco_ax_is_input_role(role) && !(hasEditable && !isEditable)) {
+            if (possible) CFRelease(possible);
+            return cur;
+        }
+        if ([role isEqualToString:@"AXWebArea"] || [role isEqualToString:@"AXScrollArea"]) break;
+        if (hasEditable && isEditable && !possible) {
+            possible = (AXUIElementRef)CFRetain(cur);
+        }
+        AXUIElementRef anc = voco_ax_element_attr(cur, CFSTR("AXEditableAncestor"));
+        if (anc) {
+            BOOL ancEditable = YES;
+            voco_ax_bool_attr(anc, CFSTR("AXEditable"), &ancEditable);
+            NSString *ancRole = voco_ax_string_attr(anc, CFSTR("AXRole"));
+            if (!CFEqual(cur, anc) &&
+                !voco_ax_is_blocked(anc) &&
+                voco_ax_pid(anc) == itemPid &&
+                ![ancRole isEqualToString:@"AXWebArea"] &&
+                ancEditable) {
+                CFRelease(cur);
+                if (possible) CFRelease(possible);
+                return anc;
+            }
+            CFRelease(anc);
+        }
+        AXUIElementRef parent = voco_ax_element_attr(cur, CFSTR("AXParent"));
+        CFRelease(cur);
+        cur = parent;
+    }
+    if (cur) CFRelease(cur);
+    return possible;
+}
+
+static BOOL voco_is_editable_focused(NSRunningApplication *front, CGRect *outRect, BOOL *outHasRect) {
+    if (outHasRect) *outHasRect = NO;
+    if (!front || front.processIdentifier == getpid() || !voco_has_ax_permission()) return NO;
+    pid_t pid = front.processIdentifier;
+    voco_prepare_web_ax(pid);
+    NSString *bid = front.bundleIdentifier ?: @"";
+    BOOL isTerm = voco_is_terminal_bundle(bid);
+    AXUIElementRef focused = voco_focused_ax(pid);
+    if (focused) {
+        if (voco_is_protected_ax(focused)) {
+            CFRelease(focused);
+            return NO;
+        }
+        AXUIElementRef ed = voco_ax_editable_ancestor(focused);
+        if (ed) {
+            if (outRect && outHasRect) {
+                *outHasRect = voco_ax_rect(ed, outRect);
+            }
+            CFRelease(ed);
+            CFRelease(focused);
+            return YES;
+        }
+        if (isTerm && !voco_ax_is_blocked(focused)) {
+            if (outRect && outHasRect) {
+                AXUIElementRef win = voco_ax_element_attr(focused, CFSTR("AXWindow"));
+                if (win) {
+                    *outHasRect = voco_ax_rect(win, outRect);
+                    CFRelease(win);
+                }
+            }
+            CFRelease(focused);
+            return YES;
+        }
+        CFRelease(focused);
+        return NO;
+    }
+    return isTerm;
+}
+
+static BOOL voco_ax_search_descendant_editable(AXUIElementRef root, CGPoint pt, pid_t targetPid, int depth, int *budget) {
+    if (!root || depth <= 0 || !budget || *budget <= 0) return NO;
+    CFArrayRef list = NULL;
+    if (AXUIElementCopyAttributeValues(root, CFSTR("AXChildren"), 0, 12, &list) != kAXErrorSuccess || !list) {
+        return NO;
+    }
+    CFIndex count = CFArrayGetCount(list);
+    BOOL found = NO;
+    for (CFIndex i = count - 1; i >= 0; i--) {
+        (*budget) -= 1;
+        if (*budget < 0) break;
+        CFTypeRef item = CFArrayGetValueAtIndex(list, i);
+        if (!item || CFGetTypeID(item) != AXUIElementGetTypeID()) continue;
+        AXUIElementRef el = (AXUIElementRef)item;
+        CGRect r = CGRectZero;
+        if (!voco_ax_rect(el, &r) || !CGRectContainsPoint(r, pt)) continue;
+        if (voco_ax_pid(el) != targetPid || voco_ax_is_blocked(el)) continue;
+        NSString *role = voco_ax_string_attr(el, CFSTR("AXRole"));
+        BOOL isEditable = NO;
+        BOOL hasEditable = voco_ax_bool_attr(el, CFSTR("AXEditable"), &isEditable);
+        if (voco_ax_is_input_role(role) && !(hasEditable && !isEditable)) {
+            found = YES;
+            break;
+        }
+        if (voco_ax_search_descendant_editable(el, pt, targetPid, depth - 1, budget)) {
+            found = YES;
+            break;
+        }
+        if (![role isEqualToString:@"AXWebArea"] && hasEditable && isEditable) {
+            found = YES;
+            break;
+        }
+    }
+    CFRelease(list);
+    return found;
+}
+
+static BOOL voco_editable_at_point(CGPoint pt, pid_t *outPid, BOOL *outBlocked) {
+    if (outPid) *outPid = 0;
+    if (outBlocked) *outBlocked = NO;
+    AXUIElementRef sys = AXUIElementCreateSystemWide();
+    AXUIElementSetMessagingTimeout(sys, 0.15);
+    AXUIElementRef node = NULL;
+    AXError err = AXUIElementCopyElementAtPosition(sys, (float)pt.x, (float)pt.y, &node);
+    CFRelease(sys);
+    if (err != kAXErrorSuccess || !node) {
+        if (node) CFRelease(node);
+        return NO;
+    }
+    pid_t pid = voco_ax_pid(node);
+    if (pid <= 0 || pid == getpid()) {
+        CFRelease(node);
+        return NO;
+    }
+    if (outPid) *outPid = pid;
+    if (voco_ax_is_blocked(node)) {
+        if (outBlocked) *outBlocked = YES;
+        CFRelease(node);
+        return NO;
+    }
+    voco_prepare_web_ax(pid);
+    AXUIElementRef ed = voco_ax_editable_ancestor(node);
+    if (ed) {
+        CFRelease(ed);
+        CFRelease(node);
+        return YES;
+    }
     AXUIElementRef app = AXUIElementCreateApplication(pid);
     AXUIElementSetMessagingTimeout(app, 0.15);
-    AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
-    AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+    AXUIElementRef local = NULL;
+    if (AXUIElementCopyElementAtPosition(app, (float)pt.x, (float)pt.y, &local) == kAXErrorSuccess && local) {
+        if (voco_ax_pid(local) == pid && !CFEqual(local, node) && !voco_ax_is_blocked(local)) {
+            AXUIElementRef localEd = voco_ax_editable_ancestor(local);
+            if (localEd) {
+                CFRelease(localEd);
+                CFRelease(local);
+                CFRelease(app);
+                CFRelease(node);
+                return YES;
+            }
+        }
+        CFRelease(local);
+    }
     CFRelease(app);
+
+    NSString *role = voco_ax_string_attr(node, CFSTR("AXRole"));
+    BOOL isScroll = [role isEqualToString:@"AXScrollArea"];
+    int budget = isScroll ? 48 : 24;
+    if (voco_ax_search_descendant_editable(node, pt, pid, isScroll ? 12 : 4, &budget)) {
+        CFRelease(node);
+        return YES;
+    }
+
+    NSRunningApplication *appObj = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (voco_is_terminal_bundle(appObj.bundleIdentifier)) {
+        AXUIElementRef win = voco_ax_element_attr(node, CFSTR("AXWindow"));
+        BOOL inBody = YES;
+        if (win) {
+            CGRect winRect = CGRectZero;
+            if (voco_ax_rect(win, &winRect) && pt.y < CGRectGetMinY(winRect) + 28.0) {
+                inBody = NO;
+            }
+            CFRelease(win);
+        }
+        if (inBody) {
+            CFRelease(node);
+            return YES;
+        }
+    }
+    CFRelease(node);
+    return NO;
 }
 
 static NSString *voco_selected_text_ax(pid_t pid) {
@@ -418,24 +767,25 @@ static BOOL voco_try_direct_ax_insert(NSString *text, NSRunningApplication *fron
     return (text.length == 0);
 }
 
-static void voco_paste_text_frontmost(NSString *text) {
-    if (text.length == 0) return;
+static BOOL voco_paste_text_frontmost(NSString *text) {
+    if (text.length == 0) return NO;
     NSRunningApplication *front = [NSWorkspace sharedWorkspace].frontmostApplication;
-    if (!front || front.processIdentifier == getpid()) return;
-    if (voco_is_protected_focused(front.processIdentifier)) return;
-    if (voco_try_direct_ax_insert(text, front)) return;
+    if (!front || front.processIdentifier == getpid()) return NO;
+    if (voco_is_protected_focused(front.processIdentifier)) return NO;
+    if (voco_try_direct_ax_insert(text, front)) return YES;
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     NSArray<NSPasteboardItem *> *saved = voco_pb_snapshot(pb);
     NSPasteboardItem *temp = [[NSPasteboardItem alloc] init];
     [temp setString:text forType:NSPasteboardTypeString];
     [temp setData:[NSData data] forType:@"org.nspasteboard.TransientType"];
     [pb prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
-    if (![pb writeObjects:@[temp]]) return;
+    if (![pb writeObjects:@[temp]]) return NO;
     NSInteger mark = pb.changeCount;
     voco_post_cmd_key(9); // V
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.40 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         voco_pb_restore(saved, pb, mark);
     });
+    return YES;
 }
 
 // ---------------------------------------------------------------------------
@@ -495,7 +845,7 @@ typedef NS_ENUM(NSInteger, VocoBubbleMode) {
     BOOL useLightSurface = isReady || !dark;
     [(useLightSurface ? voco_hex(0xFFFFFF, 0.97) : voco_hex(0x161619, 0.96)) setFill];
     [bg fill];
-    if (self.accent && (self.mode == VocoBubbleRecord || self.mode == VocoBubbleFinish)) {
+    if (self.accent && (self.mode == VocoBubbleRecord || self.mode == VocoBubbleFinish || self.mode == VocoBubbleReady)) {
         [[self.accent colorWithAlphaComponent:0.9] setStroke];
         bg.lineWidth = 1.3;
     } else {
@@ -641,6 +991,13 @@ typedef NS_ENUM(NSInteger, VocoBubbleMode) {
     [self.bubble.levels removeObjectAtIndex:0];
     double scaled = MIN(1.0, sqrt(rms * 10.0));
     [self.bubble.levels addObject:@(scaled)];
+    self.bubble.needsDisplay = YES;
+}
+- (void)setReadyOverEditable:(BOOL)over {
+    if (self.bubble.mode != VocoBubbleReady) return;
+    BOOL hasAccent = (self.bubble.accent != nil);
+    if (hasAccent == over) return;
+    self.bubble.accent = over ? voco_hex(0x2563EB, 1.0) : nil;
     self.bubble.needsDisplay = YES;
 }
 - (void)hide {
@@ -816,6 +1173,15 @@ static NSData *voco_make_wav(NSData *pcm) {
 @property (nonatomic) BOOL lastMic;
 @property (nonatomic) BOOL lastAx;
 @property (nonatomic) NSUInteger sessionId;
+@property (nonatomic, strong) dispatch_queue_t axQueue;
+@property (nonatomic) BOOL readyClickDown;
+@property (nonatomic) BOOL readyClickDragged;
+@property (nonatomic) NSPoint readyClickOrigin;
+@property (nonatomic) NSUInteger readyClickSeq;
+@property (nonatomic) NSUInteger readyProbeSeq;
+@property (nonatomic) BOOL readyProbing;
+@property (nonatomic) double lastReadyProbeAt;
+@property (nonatomic) BOOL readyOverEditable;
 - (BOOL)handleEventType:(CGEventType)type event:(CGEventRef)event;
 @end
 
@@ -914,6 +1280,7 @@ static void voco_restore_output_mute(VocoNative *s) {
 - (instancetype)init {
     if ((self = [super init])) {
         _hud = [[VocoHUD alloc] init];
+        _axQueue = dispatch_queue_create("ai.qiaomu.voco.ax", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
         _pcmBuf = [NSMutableData data];
         _pcmLock = [[NSLock alloc] init];
         _targetFmt = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16 sampleRate:16000 channels:1 interleaved:NO];
@@ -966,8 +1333,13 @@ static void voco_restore_output_mute(VocoNative *s) {
         [g_ev_lock unlock];
     }
     if (hasPending || g_quitting || !g_first_tick_seen) voco_wake_ui();
-    if (self.capturing && !self.finishing && !self.ready) {
+    if (self.capturing || self.finishing || self.ready) {
         [self.hud moveNearCursor];
+    }
+    if (self.ready) {
+        [self scheduleReadyHoverProbe];
+    }
+    if (self.capturing && !self.finishing && !self.ready) {
         double now = CACurrentMediaTime();
         if (self.activeTrigger == 2 && !self.locked && voco_hotkey_is_modifier_mode() && now - self.captureStart > 0.8) {
             if (voco_hotkey_hardware_down()) {
@@ -1166,6 +1538,9 @@ static void voco_restore_output_mute(VocoNative *s) {
         if (self.capturing || self.finishing || self.ready) {
             [self.hud moveNearCursor];
         }
+        if (self.ready) {
+            [self scheduleReadyHoverProbe];
+        }
         return YES;
     }
     if (type == kCGEventFlagsChanged) {
@@ -1276,14 +1651,15 @@ static void voco_restore_output_mute(VocoNative *s) {
     }
     if (type == kCGEventLeftMouseDown) {
         if (self.ready) {
-            NSString *toPaste = self.pendingReadyText;
-            self.ready = NO;
-            self.pendingReadyText = nil;
-            [self.hud hide];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.07 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                voco_paste_text_frontmost(toPaste);
-                voco_haptic(NSHapticFeedbackPatternLevelChange);
-            });
+            CGEventFlags rmods = CGEventGetFlags(event) & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift);
+            if (rmods == 0) {
+                self.readyClickDown = YES;
+                self.readyClickDragged = NO;
+                self.readyClickOrigin = loc;
+            } else {
+                self.readyClickDown = NO;
+                self.readyClickDragged = NO;
+            }
             return YES;
         }
         [self disarmHold];
@@ -1317,6 +1693,13 @@ static void voco_restore_output_mute(VocoNative *s) {
         return YES;
     }
     if (type == kCGEventLeftMouseDragged) {
+        if (self.ready) {
+            [self.hud moveNearCursor];
+            if (self.readyClickDown && hypot(loc.x - self.readyClickOrigin.x, loc.y - self.readyClickOrigin.y) > 9.0) {
+                self.readyClickDragged = YES;
+            }
+            return YES;
+        }
         if (self.capturing && !self.finishing && self.activeTrigger == 0 && g_flick_enabled) {
             [self updateFlickTo:loc];
         } else if (self.holdActive) {
@@ -1327,6 +1710,18 @@ static void voco_restore_output_mute(VocoNative *s) {
         return YES;
     }
     if (type == kCGEventLeftMouseUp) {
+        if (self.ready) {
+            if (self.readyClickDown && !self.readyClickDragged) {
+                self.readyClickDown = NO;
+                self.readyClickSeq += 1;
+                NSUInteger cseq = self.readyClickSeq;
+                [self probeAndPasteReadyAt:loc clickSeq:cseq attempt:0];
+            } else {
+                self.readyClickDown = NO;
+                self.readyClickDragged = NO;
+            }
+            return YES;
+        }
         [self disarmHold];
         if (self.capturing && !self.finishing && self.activeTrigger == 0) {
             [self finishListening];
@@ -1380,6 +1775,27 @@ static void voco_restore_output_mute(VocoNative *s) {
                 }
             }
 
+            if (self.ready && code == 9 && mods == kCGEventFlagMaskCommand) {
+                NSRunningApplication *front = [NSWorkspace sharedWorkspace].frontmostApplication;
+                if (front && front.processIdentifier != getpid() && !voco_is_protected_focused(front.processIdentifier)) {
+                    NSString *toPaste = self.pendingReadyText;
+                    self.ready = NO;
+                    self.pendingReadyText = nil;
+                    self.readyClickDown = NO;
+                    self.readyClickDragged = NO;
+                    self.readyOverEditable = NO;
+                    self.readyClickSeq += 1;
+                    self.readyProbeSeq += 1;
+                    [self.hud hide];
+                    voco_diag(@"readyCmdV paste");
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        voco_paste_text_frontmost(toPaste);
+                        voco_haptic(NSHapticFeedbackPatternLevelChange);
+                    });
+                    return NO;
+                }
+            }
+
             if (self.hotkeyDown && !self.capturing) {
                 self.hotkeyChorded = YES;
                 self.hasLastTap = NO;
@@ -1394,6 +1810,83 @@ static void voco_restore_output_mute(VocoNative *s) {
         }
     }
     return YES;
+}
+
+- (void)scheduleReadyHoverProbe {
+    if (!self.ready || self.readyProbing || !voco_has_ax_permission()) return;
+    double now = CACurrentMediaTime();
+    if (now - self.lastReadyProbeAt < 0.08) return;
+    self.readyProbing = YES;
+    self.lastReadyProbeAt = now;
+    NSUInteger pseq = self.readyProbeSeq;
+    CGPoint cgPt = voco_cg_point_from_cocoa([NSEvent mouseLocation]);
+    __weak VocoNative *ws = self;
+    dispatch_async(self.axQueue, ^{
+        BOOL over = voco_editable_at_point(cgPt, NULL, NULL);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            VocoNative *s = ws;
+            if (!s) return;
+            s.readyProbing = NO;
+            if (s.ready && s.readyProbeSeq == pseq) {
+                s.readyOverEditable = over;
+                [s.hud setReadyOverEditable:over];
+            }
+        });
+    });
+}
+
+- (void)probeAndPasteReadyAt:(CGPoint)clickPt clickSeq:(NSUInteger)cseq attempt:(int)attempt {
+    double delay = (attempt == 0) ? 0.06 : 0.09;
+    __weak VocoNative *ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        VocoNative *s = ws;
+        if (!s || !s.ready || s.readyClickSeq != cseq || s.pendingReadyText.length == 0) return;
+        dispatch_async(s.axQueue, ^{
+            NSRunningApplication *front = [NSWorkspace sharedWorkspace].frontmostApplication;
+            BOOL hitBlocked = NO;
+            pid_t hitPid = 0;
+            BOOL hitEditable = voco_editable_at_point(clickPt, &hitPid, &hitBlocked);
+            BOOL shouldPaste = NO;
+            if (hitEditable && front && front.processIdentifier == hitPid && !voco_is_protected_focused(front.processIdentifier)) {
+                shouldPaste = YES;
+            } else if (!hitBlocked && front && front.processIdentifier != getpid() && !voco_is_protected_focused(front.processIdentifier)) {
+                CGRect focusRect = CGRectZero;
+                BOOL hasFocusRect = NO;
+                if (voco_is_editable_focused(front, &focusRect, &hasFocusRect)) {
+                    if (hasFocusRect) {
+                        shouldPaste = CGRectContainsPoint(CGRectInset(focusRect, -16.0, -16.0), clickPt);
+                    } else if (voco_is_terminal_bundle(front.bundleIdentifier) && (hitPid == 0 || hitPid == front.processIdentifier)) {
+                        shouldPaste = YES;
+                    }
+                }
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                VocoNative *s2 = ws;
+                if (!s2 || !s2.ready || s2.readyClickSeq != cseq || s2.pendingReadyText.length == 0) return;
+                if (shouldPaste) {
+                    NSString *toPaste = s2.pendingReadyText;
+                    if (voco_paste_text_frontmost(toPaste)) {
+                        s2.ready = NO;
+                        s2.pendingReadyText = nil;
+                        s2.readyClickDown = NO;
+                        s2.readyClickDragged = NO;
+                        s2.readyOverEditable = NO;
+                        s2.readyClickSeq += 1;
+                        s2.readyProbeSeq += 1;
+                        [s2.hud hide];
+                        voco_haptic(NSHapticFeedbackPatternLevelChange);
+                        voco_diag(@"readyClick pasted");
+                        return;
+                    }
+                }
+                if (!hitBlocked && attempt < 2) {
+                    [s2 probeAndPasteReadyAt:clickPt clickSeq:cseq attempt:attempt + 1];
+                } else {
+                    voco_diag(@"readyClick non-editable -> keep following");
+                }
+            });
+        });
+    });
 }
 
 - (void)disarmHold {
@@ -1489,6 +1982,12 @@ static void voco_restore_output_mute(VocoNative *s) {
     self.capturing = YES;
     self.finishing = NO;
     self.ready = NO;
+    self.readyClickDown = NO;
+    self.readyClickDragged = NO;
+    self.readyOverEditable = NO;
+    self.readyProbing = NO;
+    self.readyClickSeq += 1;
+    self.readyProbeSeq += 1;
     self.locked = locked;
     self.activeTrigger = trigger;
     self.activeBtn = btn;
@@ -1846,14 +2345,21 @@ static void voco_restore_output_mute(VocoNative *s) {
 
     NSRunningApplication *front = [NSWorkspace sharedWorkspace].frontmostApplication;
     BOOL canAuto = g_auto_paste && !forceClick && voco_has_ax_permission() && front && front.processIdentifier != getpid() && !voco_is_protected_focused(front.processIdentifier);
-    if (canAuto) {
-        voco_paste_text_frontmost(clean);
+    BOOL editableNow = canAuto ? voco_is_editable_focused(front, NULL, NULL) : NO;
+    if (canAuto && editableNow && voco_paste_text_frontmost(clean)) {
         voco_haptic(NSHapticFeedbackPatternLevelChange);
         if (fb.length > 0) [self.hud toast:fb]; else [self.hud hide];
     } else {
+        voco_diag([NSString stringWithFormat:@"deliver follow-cursor canAuto=%d editableNow=%d", canAuto, editableNow]);
         self.ready = YES;
         self.pendingReadyText = clean;
+        self.readyClickDown = NO;
+        self.readyClickDragged = NO;
+        self.readyOverEditable = NO;
+        self.readyClickSeq += 1;
+        self.readyProbeSeq += 1;
         [self.hud showMode:VocoBubbleReady title:@"" body:clean accent:nil];
+        [self scheduleReadyHoverProbe];
         if (fb.length > 0) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (self.ready) [self.hud showMode:VocoBubbleReady title:fb body:clean accent:nil];
@@ -1876,6 +2382,8 @@ static void voco_restore_output_mute(VocoNative *s) {
     [self.speechTask cancel]; self.speechTask = nil;
     voco_restore_output_mute(self);
     self.capturing = NO; self.finishing = NO; self.ready = NO;
+    self.readyClickDown = NO; self.readyClickDragged = NO; self.readyOverEditable = NO; self.readyProbing = NO;
+    self.readyClickSeq += 1; self.readyProbeSeq += 1;
     self.holdMissCount = 0; self.committedLiveText = @""; self.segmentLiveText = @"";
     self.comboActive = NO; self.directTranslateMode = NO;
     self.pendingReadyText = nil; self.pendingSelection = nil; self.pendingFlick = @"";
