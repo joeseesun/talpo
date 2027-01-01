@@ -266,6 +266,51 @@ struct DropTarget {
         return editable(focus) != nil
     }
 
+    private static let maxSelectionLength = 8000
+
+    static func selectedText(process id:pid_t)->String? {
+        guard let focus = focused(id), !isProtected(focus),
+              let raw = attr(focus,"AXSelectedText") as? String else { return nil }
+        let trimmed = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= maxSelectionLength else { return nil }
+        return trimmed
+    }
+
+    // Must be called on the main thread. Copies current selection briefly,
+    // reads it only if changeCount advanced, and restores the prior clipboard.
+    static func copySelectedText(process id:pid_t,completion:@escaping (String?)->Void) {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == id,
+              !isProtectedFocused(process:id) else {
+            completion(nil)
+            return
+        }
+        let board = NSPasteboard.general
+        let saved = TemporaryPasteboard.snapshot(board)
+        let before = board.changeCount
+        let source = CGEventSource(stateID:.privateState)
+        guard let down = CGEvent(keyboardEventSource:source,virtualKey:8,keyDown:true),
+              let up = CGEvent(keyboardEventSource:source,virtualKey:8,keyDown:false) else {
+            completion(nil)
+            return
+        }
+        for event in [down,up] {
+            event.flags = .maskCommand
+            event.setIntegerValueField(.eventSourceUserData,value:syntheticTag)
+            event.post(tap:.cghidEventTap)
+        }
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.08) {
+            let changed = board.changeCount
+            guard changed != before else {
+                completion(nil)
+                return
+            }
+            let raw = board.string(forType:.string)
+            TemporaryPasteboard.applyRestore(saved,to:board,expectedCount:changed)
+            let trimmed = raw?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+            completion(!trimmed.isEmpty && trimmed.count <= maxSelectionLength ? trimmed : nil)
+        }
+    }
+
     static func fallbackProcess(at p:CGPoint)->pid_t? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system,0.20)
@@ -443,9 +488,7 @@ final class TemporaryPasteboard {
         self.restoreDelay = restoreDelay
     }
 
-    func use(_ text:String,verify:()->Bool,send:()->Void)->Bool {
-        restore()
-        let count = board.changeCount
+    static func snapshot(_ board:NSPasteboard)->[NSPasteboardItem] {
         let old = board.pasteboardItems ?? []
         var saved = [NSPasteboardItem]()
         var bytes = 0
@@ -459,6 +502,19 @@ final class TemporaryPasteboard {
             }
             if !holder.types.isEmpty { saved.append(holder) }
         }
+        return saved
+    }
+
+    static func applyRestore(_ items:[NSPasteboardItem],to board:NSPasteboard,expectedCount:Int) {
+        guard board.changeCount == expectedCount else { return } // A newer copy always wins.
+        board.prepareForNewContents(with:.currentHostOnly)
+        if !items.isEmpty { board.writeObjects(items) }
+    }
+
+    func use(_ text:String,verify:()->Bool,send:()->Void)->Bool {
+        restore()
+        let count = board.changeCount
+        let saved = Self.snapshot(board)
         let temp = NSPasteboardItem()
         guard temp.setString(text,forType:.string),temp.setData(Data(),forType:Self.transient),
               verify(),count == board.changeCount else { return false }
@@ -483,8 +539,6 @@ final class TemporaryPasteboard {
         let items = original
         original = []
         self.mark = nil
-        guard board.changeCount == mark else { return } // A newer copy always wins.
-        board.prepareForNewContents(with:.currentHostOnly)
-        if !items.isEmpty { board.writeObjects(items) }
+        Self.applyRestore(items,to:board,expectedCount:mark)
     }
 }

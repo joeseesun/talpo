@@ -10,23 +10,77 @@ enum DropConfig {
 
 struct Hold {
     private(set) var origin: CGPoint?
+    private(set) var duration: TimeInterval = DropConfig.hold
     private var began = 0.0
-    mutating func down(_ p: CGPoint, at t: TimeInterval) {
+    mutating func down(_ p: CGPoint, at t: TimeInterval, duration: TimeInterval = DropConfig.hold) {
         origin = p
         began = t
+        self.duration = max(0.05, duration)
     }
     mutating func moved(_ p: CGPoint) {
         if let q = origin, hypot(p.x-q.x,p.y-q.y) > DropConfig.jitter { reset() }
     }
     func remaining(_ t: TimeInterval) -> TimeInterval {
-        max(0, began + DropConfig.hold - t)
+        max(0, began + duration - t)
     }
     func progress(_ t: TimeInterval) -> Double? {
-        guard origin != nil, t >= began + DropConfig.ringDelay else { return nil }
-        return min(1, (t - began) / DropConfig.hold)
+        let delay = min(DropConfig.ringDelay, duration * 0.25)
+        guard origin != nil, t >= began + delay else { return nil }
+        return min(1, (t - began) / duration)
     }
     func due(_ t: TimeInterval) -> Bool { origin != nil && remaining(t) == 0 }
     mutating func reset() { origin = nil }
+}
+
+enum FlickAction: Equatable {
+    case none, polish, translate, hold, cancel
+    var badge: String {
+        switch self {
+        case .none: return ""
+        case .polish: return "↑ Polish"
+        case .translate: return "→ Translate"
+        case .hold: return "← Hold to click"
+        case .cancel: return "↓ Release to cancel"
+        }
+    }
+}
+
+struct FlickDetector {
+    static let enterDistance: CGFloat = 52
+    static let exitDistance: CGFloat = 36
+    private(set) var origin: CGPoint?
+    private(set) var action: FlickAction = .none
+
+    mutating func begin(at point: CGPoint) {
+        origin = point
+        action = .none
+    }
+
+    // Quartz screen coordinates: +X is right, -Y is up, +Y is down.
+    @discardableResult
+    mutating func update(to point: CGPoint) -> FlickAction {
+        guard let origin else { return .none }
+        let dx = point.x - origin.x
+        let dyUp = origin.y - point.y
+        let dist = hypot(dx, dyUp)
+        if action == .none {
+            guard dist >= Self.enterDistance else { return .none }
+        } else if dist < Self.exitDistance {
+            action = .none
+            return .none
+        }
+        if abs(dyUp) >= abs(dx) {
+            action = dyUp >= 0 ? .polish : .cancel
+        } else {
+            action = dx >= 0 ? .translate : .hold
+        }
+        return action
+    }
+
+    mutating func reset() {
+        origin = nil
+        action = .none
+    }
 }
 
 // SpeechTranscriber can revise the entire current phrase on every character.

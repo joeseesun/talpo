@@ -8,6 +8,38 @@ enum PasteMode:String, CaseIterable {
     case auto = "Auto-paste"
     case click = "Click to paste"
 }
+enum HoldPreset:Double, CaseIterable {
+    case fast = 0.5
+    case balanced = 0.8
+    case classic = 1.5
+    case off = 0
+
+    var label:String {
+        switch self {
+        case .fast: return "0.5s"
+        case .balanced: return "0.8s"
+        case .classic: return "1.5s"
+        case .off: return "Off"
+        }
+    }
+}
+enum QuickButton:String, CaseIterable {
+    case side = "Side"
+    case middle = "Middle"
+    case off = "Off"
+
+    func matches(_ buttonNumber:Int64) -> Bool {
+        switch self {
+        case .side: return buttonNumber == 3 || buttonNumber == 4
+        case .middle: return buttonNumber == 2
+        case .off: return false
+        }
+    }
+}
+enum SettingsTab:String, CaseIterable {
+    case voice = "Voice"
+    case gestures = "Gestures & AI"
+}
 final class Model: ObservableObject {
     @Published var mic = false
     @Published var micWaiting = false
@@ -34,6 +66,29 @@ final class Model: ObservableObject {
     @Published var pasteMode = PasteMode(rawValue:UserDefaults.standard.string(forKey:"pasteMode") ?? "") ?? .auto {
         didSet { UserDefaults.standard.set(pasteMode.rawValue,forKey:"pasteMode") }
     }
+    @Published var holdPreset:HoldPreset = {
+        if let saved = UserDefaults.standard.object(forKey:"holdPreset") as? Double,
+           let preset = HoldPreset(rawValue:saved) {
+            return preset
+        }
+        return .balanced
+    }() {
+        didSet { UserDefaults.standard.set(holdPreset.rawValue,forKey:"holdPreset") }
+    }
+    @Published var quickButton = QuickButton(rawValue:UserDefaults.standard.string(forKey:"quickButton") ?? "") ?? .side {
+        didSet { UserDefaults.standard.set(quickButton.rawValue,forKey:"quickButton") }
+    }
+    @Published var flickEnabled:Bool = {
+        if UserDefaults.standard.object(forKey:"flickEnabled") == nil { return true }
+        return UserDefaults.standard.bool(forKey:"flickEnabled")
+    }() {
+        didSet { UserDefaults.standard.set(flickEnabled,forKey:"flickEnabled") }
+    }
+    @Published var settingsTab:SettingsTab = .voice
+    @Published var aiBaseURL = UserDefaults.standard.string(forKey:"aiBaseURL") ?? AIConfig.defaultBaseURL
+    @Published var aiModel = UserDefaults.standard.string(forKey:"aiModel") ?? AIConfig.defaultModel
+    @Published var hasAIKey = UserDefaults.standard.bool(forKey:"aiKeySaved")
+    @Published var aiMessage = ""
     @Published var editing:Provider = .local
     @Published var hasDeep = UserDefaults.standard.bool(forKey:"keySaved")
     @Published var hasQwen = UserDefaults.standard.bool(forKey:"qwenSaved")
@@ -45,7 +100,46 @@ final class Model: ObservableObject {
     var cloud:Bool { provider == .deep && hasDeep }
     func openSettings() {
         editing = provider
+        aiMessage = ""
         settings = true
+    }
+    func storeAI(baseURL:String,model:String,key:String) -> Bool {
+        let trimmedURL = baseURL.trimmingCharacters(in:.whitespacesAndNewlines)
+        let targetURL = trimmedURL.isEmpty ? AIConfig.defaultBaseURL : trimmedURL
+        guard AIConfig.endpoint(from:targetURL) != nil else {
+            aiMessage = "Enter a valid HTTPS (or localhost) base URL."
+            return false
+        }
+        let trimmedModel = model.trimmingCharacters(in:.whitespacesAndNewlines)
+        let targetModel = trimmedModel.isEmpty ? AIConfig.defaultModel : trimmedModel
+        let trimmedKey = key.trimmingCharacters(in:.whitespacesAndNewlines)
+        if !trimmedKey.isEmpty {
+            guard trimmedKey.count >= 8, trimmedKey.utf8.allSatisfy({ (33...126).contains($0) }) else {
+                aiMessage = "Enter a valid API key."
+                return false
+            }
+            guard Vault.save(trimmedKey,provider:"AI") else {
+                aiMessage = "Couldn’t save AI key to Keychain."
+                return false
+            }
+            hasAIKey = true
+            UserDefaults.standard.set(true,forKey:"aiKeySaved")
+        }
+        aiBaseURL = targetURL
+        aiModel = targetModel
+        UserDefaults.standard.set(targetURL,forKey:"aiBaseURL")
+        UserDefaults.standard.set(targetModel,forKey:"aiModel")
+        aiMessage = "Saved ✓"
+        return true
+    }
+    func eraseAI() {
+        guard Vault.remove("AI") else {
+            aiMessage = "Couldn’t delete AI key."
+            return
+        }
+        hasAIKey = false
+        UserDefaults.standard.removeObject(forKey:"aiKeySaved")
+        aiMessage = "Key deleted"
     }
     func store(_ value:String,host:String,terms:String) -> Bool {
         if editing == .qwen && CloudSetup.host(host) == nil {
@@ -109,6 +203,9 @@ struct Home: View {
     @State private var key = ""
     @State private var host = ""
     @State private var terms = ""
+    @State private var aiURL = ""
+    @State private var aiModel = ""
+    @State private var aiKey = ""
     private var motion:Animation? { reduceMotion ? nil : .easeOut(duration:0.16) }
     private var white: Color { scheme == .dark ? Color(white:0.105) : .white }
     private var black: Color { scheme == .dark ? .white : Color(white:0.075) }
@@ -124,12 +221,20 @@ struct Home: View {
         .animation(motion,value:m.settings)
         .buttonStyle(.plain).foregroundStyle(black)
         .padding(.horizontal,22).padding(.top,21).padding(.bottom,22)
-        .frame(width:328)
+        .frame(width:340)
         .background(white)
         .environment(\.locale,Locale(identifier:"en_US"))
         .tint(black)
         .onChange(of:m.settings) { _,_ in resetFields() }
         .onChange(of:m.editing) { _,_ in resetFields() }
+    }
+    private var hintText:String {
+        var triggers = [String]()
+        if m.quickButton != .off { triggers.append("Hold \(m.quickButton.rawValue.lowercased()) button") }
+        if m.holdPreset != .off { triggers.append("hold left click (\(m.holdPreset.label))") }
+        let start = triggers.isEmpty ? "Enable a trigger in Settings" : triggers.joined(separator:" or ")
+        let end = m.pasteMode == .auto ? "Release to paste at cursor." : "Release, then click a text field to paste."
+        return triggers.isEmpty ? start : "\(start.prefix(1).uppercased() + start.dropFirst()) to speak. \(end)"
     }
     private var main: some View {
         VStack(alignment:.leading,spacing:0) {
@@ -148,7 +253,7 @@ struct Home: View {
                         .frame(width:22,height:24).foregroundStyle(subtle).contentShape(Rectangle())
                 }.help("Close window and keep talpo in the menu bar")
             }
-            Text(m.enabled ? (m.pasteMode == .auto ? "\(DropConfig.holdHint) to speak. Release to paste at cursor." : "\(DropConfig.holdHint) to speak. Release, then click a text field to paste.") : "Disabled")
+            Text(m.enabled ? hintText : "Disabled")
                 .font(.system(size:14)).foregroundStyle(subtle).fixedSize(horizontal:false,vertical:true).lineSpacing(2).padding(.top,9)
             if !m.enabled {
                 action("Enable",m.toggle,true).padding(.top,17)
@@ -217,10 +322,29 @@ struct Home: View {
                     Image(systemName:"chevron.left").font(.system(size:14,weight:.semibold))
                         .frame(width:20,height:24).contentShape(Rectangle())
                 }.help("Back").keyboardShortcut(.cancelAction)
-                Text("Transcription Setting").font(.system(size:15,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.88)
+                Text("Settings").font(.system(size:15,weight:.semibold)).lineLimit(1)
                 Spacer()
                 Text(m.provider.rawValue + " active").font(.system(size:11)).foregroundStyle(subtle).fixedSize()
             }
+            HStack(spacing:2) {
+                ForEach(SettingsTab.allCases,id: \.self) { tab in
+                    Button { m.settingsTab = tab; m.aiMessage = ""; m.cloudMessage = "" } label: {
+                        Text(tab.rawValue).font(.system(size:12,weight:.medium)).lineLimit(1)
+                            .frame(maxWidth:.infinity).frame(height:28)
+                            .background(m.settingsTab == tab ? white : .clear,in:RoundedRectangle(cornerRadius:6))
+                            .contentShape(Rectangle())
+                    }
+                }
+            }.padding(3).background(black.opacity(0.075),in:RoundedRectangle(cornerRadius:9)).padding(.top,14)
+            if m.settingsTab == .voice {
+                voiceSettings
+            } else {
+                gestureAISettings
+            }
+        }.onAppear { resetFields() }
+    }
+    private var voiceSettings: some View {
+        VStack(alignment:.leading,spacing:0) {
             HStack(spacing:2) {
                 ForEach(Provider.allCases,id: \.self) { mode in
                     Button { m.editing = mode; m.cloudMessage = "" } label:{
@@ -230,7 +354,7 @@ struct Home: View {
                             .contentShape(Rectangle())
                     }
                 }
-            }.padding(3).background(black.opacity(0.075),in:RoundedRectangle(cornerRadius:9)).padding(.top,14)
+            }.padding(3).background(black.opacity(0.075),in:RoundedRectangle(cornerRadius:9)).padding(.top,12)
             Text(note).font(.system(size:13)).foregroundStyle(subtle)
                 .fixedSize(horizontal:false,vertical:true).lineSpacing(2).padding(.top,12)
             if m.editing == .qwen {
@@ -249,20 +373,6 @@ struct Home: View {
             if !m.cloudMessage.isEmpty {
                 Text(m.cloudMessage).font(.system(size:12)).foregroundStyle(subtle).padding(.top,7).fixedSize(horizontal:false,vertical:true)
             }
-            Text("Paste Mode").font(.system(size:12,weight:.medium)).padding(.top,14)
-            HStack(spacing:2) {
-                ForEach(PasteMode.allCases,id: \.self) { mode in
-                    Button { m.pasteMode = mode } label:{
-                        Text(mode.rawValue).font(.system(size:12,weight:.medium)).lineLimit(1)
-                            .frame(maxWidth:.infinity).frame(height:28)
-                            .background(m.pasteMode == mode ? white : .clear,in:RoundedRectangle(cornerRadius:6))
-                            .contentShape(Rectangle())
-                    }
-                }
-            }.padding(3).background(black.opacity(0.075),in:RoundedRectangle(cornerRadius:9)).padding(.top,8)
-            Text(m.pasteMode == .auto ? "Paste straight at the cursor when you stop speaking." : "Follow the cursor until you click a text field.")
-                .font(.system(size:12)).foregroundStyle(subtle)
-                .fixedSize(horizontal:false,vertical:true).padding(.top,6)
             HStack(spacing:10) {
                 if m.hasKey {
                     Button("Delete key") { m.erase(); key = "" }
@@ -272,12 +382,91 @@ struct Home: View {
                     if m.store(key,host:host,terms:terms) { m.settings = false }
                 },true)
             }.padding(.top,14)
-        }.onAppear { resetFields() }
+        }
+    }
+    private var gestureAISettings: some View {
+        VStack(alignment:.leading,spacing:0) {
+            Text("Paste Mode").font(.system(size:12,weight:.medium)).padding(.top,12)
+            HStack(spacing:2) {
+                ForEach(PasteMode.allCases,id: \.self) { mode in
+                    Button { m.pasteMode = mode } label:{
+                        Text(mode.rawValue).font(.system(size:12,weight:.medium)).lineLimit(1)
+                            .frame(maxWidth:.infinity).frame(height:28)
+                            .background(m.pasteMode == mode ? white : .clear,in:RoundedRectangle(cornerRadius:6))
+                            .contentShape(Rectangle())
+                    }
+                }
+            }.padding(3).background(black.opacity(0.075),in:RoundedRectangle(cornerRadius:9)).padding(.top,6)
+
+            Text("Left Hold").font(.system(size:12,weight:.medium)).padding(.top,12)
+            HStack(spacing:2) {
+                ForEach(HoldPreset.allCases,id: \.self) { preset in
+                    Button { m.holdPreset = preset } label:{
+                        Text(preset.label).font(.system(size:12,weight:.medium)).lineLimit(1)
+                            .frame(maxWidth:.infinity).frame(height:28)
+                            .background(m.holdPreset == preset ? white : .clear,in:RoundedRectangle(cornerRadius:6))
+                            .contentShape(Rectangle())
+                    }
+                }
+            }.padding(3).background(black.opacity(0.075),in:RoundedRectangle(cornerRadius:9)).padding(.top,6)
+
+            Text("Quick Trigger").font(.system(size:12,weight:.medium)).padding(.top,12)
+            HStack(spacing:2) {
+                ForEach(QuickButton.allCases,id: \.self) { btn in
+                    Button { m.quickButton = btn } label:{
+                        Text(btn.rawValue).font(.system(size:12,weight:.medium)).lineLimit(1)
+                            .frame(maxWidth:.infinity).frame(height:28)
+                            .background(m.quickButton == btn ? white : .clear,in:RoundedRectangle(cornerRadius:6))
+                            .contentShape(Rectangle())
+                    }
+                }
+            }.padding(3).background(black.opacity(0.075),in:RoundedRectangle(cornerRadius:9)).padding(.top,6)
+            Text("Hold to speak instantly or rewrite selected text.")
+                .font(.system(size:11)).foregroundStyle(subtle).padding(.top,5)
+
+            Text("Flick Wheel").font(.system(size:12,weight:.medium)).padding(.top,12)
+            HStack(spacing:2) {
+                ForEach([true,false],id: \.self) { enabled in
+                    Button { m.flickEnabled = enabled } label:{
+                        Text(enabled ? "On" : "Off").font(.system(size:12,weight:.medium)).lineLimit(1)
+                            .frame(maxWidth:.infinity).frame(height:28)
+                            .background(m.flickEnabled == enabled ? white : .clear,in:RoundedRectangle(cornerRadius:6))
+                            .contentShape(Rectangle())
+                    }
+                }
+            }.padding(3).background(black.opacity(0.075),in:RoundedRectangle(cornerRadius:9)).padding(.top,6)
+            Text("↑ Polish · → Translate · ← Hold · ↓ Cancel")
+                .font(.system(size:11)).foregroundStyle(subtle).padding(.top,5)
+
+            Text("AI Rewrite").font(.system(size:12,weight:.medium)).padding(.top,12)
+            field("Base URL (OpenAI compatible)",$aiURL)
+            field("Model name",$aiModel)
+            SecureField(m.hasAIKey ? "Key saved · Enter to replace" : "AI API key",text:$aiKey)
+                .textFieldStyle(.plain).font(.system(size:13))
+                .padding(.horizontal,11).frame(height:36)
+                .background(black.opacity(0.06),in:RoundedRectangle(cornerRadius:9)).padding(.top,9)
+            if !m.aiMessage.isEmpty {
+                Text(m.aiMessage).font(.system(size:12)).foregroundStyle(subtle).padding(.top,7)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
+            HStack(spacing:10) {
+                if m.hasAIKey {
+                    Button("Delete key") { m.eraseAI(); aiKey = "" }
+                        .font(.system(size:13)).foregroundStyle(subtle).padding(.horizontal,6)
+                }
+                action("Save", {
+                    if m.storeAI(baseURL:aiURL,model:aiModel,key:aiKey) { aiKey = "" }
+                },true)
+            }.padding(.top,12)
+        }
     }
     private func resetFields() {
         key = ""
         host = m.workspace
         terms = m.editing == .qwen ? m.hotwords : m.localTerms
+        aiURL = m.aiBaseURL
+        aiModel = m.aiModel
+        aiKey = ""
     }
     private func field(_ label:String,_ value:Binding<String>)->some View {
         TextField(label,text:value).textFieldStyle(.plain).font(.system(size:13)).autocorrectionDisabled()

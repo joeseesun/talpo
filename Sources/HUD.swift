@@ -101,7 +101,7 @@ final class Bubble: NSView {
     func reset() {
         timer?.invalidate(); timer = nil
         hoverTimer?.invalidate(); hoverTimer = nil
-        phase = 0; mode = .notice
+        phase = 0; mode = .notice; accent = nil
         overEditor = false; emphasis = 0; exitScale = 1
         body = ""; label = ""; lines = nil
         levels = Array(repeating:0,count:7)
@@ -163,14 +163,16 @@ final class Bubble: NSView {
     }
     var label = ""
     var body = ""
+    var accent: NSColor?
     var levels = Array(repeating:CGFloat(0), count:7)
     func receive(_ power: Double) {
         levels.removeFirst()
         levels.append(min(1,CGFloat(sqrt(power*9))))
         needsDisplay = true
     }
-    func update(_ m:BubbleMode,_ title:String,_ text:String, overEditor:Bool) {
+    func update(_ m:BubbleMode,_ title:String,_ text:String, overEditor:Bool, accent:NSColor? = nil) {
         highlight(overEditor && m == .ready)
+        self.accent = accent
         label = title
         body = text.count > 72 ? "…" + String(text.suffix(70)) : text
         animate(m)
@@ -233,11 +235,17 @@ final class Bubble: NSView {
         let bg = NSBezierPath(roundedRect:r,xRadius:12,yRadius:12)
         ink(0x181818,0.97).setFill()
         bg.fill()
-        ink(0xffffff,0.21).setStroke()
-        bg.lineWidth = 0.8; bg.stroke()
+        if let accent, (mode == .record || mode == .finish) {
+            accent.withAlphaComponent(0.85).setStroke()
+            bg.lineWidth = 1.25; bg.stroke()
+        } else {
+            ink(0xffffff,0.21).setStroke()
+            bg.lineWidth = 0.8; bg.stroke()
+        }
         let center = r.midY
         let fg = NSColor.white
-        fg.setFill()
+        let indicator = (accent != nil && (mode == .record || mode == .finish)) ? accent! : fg
+        indicator.setFill()
         if mode == .record {
             for (i,p) in levels.enumerated() {
                 let h = 2 + 16 * p
@@ -284,7 +292,7 @@ final class HUD {
     func cancelCountdown() {
         if content.mode == .countdown { hide() }
     }
-    func show(_ mode:BubbleMode,_ title:String,_ text:String = "",overEditor:Bool = false) {
+    func show(_ mode:BubbleMode,_ title:String,_ text:String = "",overEditor:Bool = false,accent:NSColor? = nil) {
         token = UUID()
         if let exitTimer {
             exitTimer.invalidate()
@@ -292,7 +300,7 @@ final class HUD {
             window.alphaValue = 1
             content.reset()
         }
-        content.update(mode,title,text,overEditor:overEditor)
+        content.update(mode,title,text,overEditor:overEditor,accent:accent)
         content.needsDisplay = true
         move()
         if mode == .record {

@@ -75,6 +75,11 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
     private var released = false
     private var sequence = 0
     private var pending = false
+    private var activeButton: CGMouseButton = .left
+    private var flick = FlickDetector()
+    private var selectedContext: String?
+    private var aiTask: Task<Void, Never>?
+    private var forceClickPaste = false
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -150,6 +155,9 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
     }
     @objc private func togglePasteMode() {
         m.pasteMode = m.pasteMode == .auto ? .click : .auto
+    }
+    @objc private func toggleFlick() {
+        m.flickEnabled.toggle()
     }
     @objc private func toggle() {
         m.enabled.toggle()
@@ -290,6 +298,9 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         let autoPaste = menu.addItem(withTitle:"Auto-Paste at Cursor",action:#selector(togglePasteMode),keyEquivalent:"")
         autoPaste.target = self
         autoPaste.state = m.pasteMode == .auto ? .on : .off
+        let flickItem = menu.addItem(withTitle:"Flick Gestures (↑↓←→)",action:#selector(toggleFlick),keyEquivalent:"")
+        flickItem.target = self
+        flickItem.state = m.flickEnabled ? .on : .off
         item("Transcription Setting…",#selector(preferences))
         item(m.enabled ? "Disable" : "Enable",#selector(toggle))
         menu.addItem(.separator())
@@ -448,7 +459,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             return
         }
         if tap == nil {
-            let kinds:[CGEventType] = [.leftMouseDown,.leftMouseUp,.leftMouseDragged,.rightMouseDown,.keyDown]
+            let kinds:[CGEventType] = [.leftMouseDown,.leftMouseUp,.leftMouseDragged,.otherMouseDown,.otherMouseUp,.otherMouseDragged,.rightMouseDown,.keyDown]
             let mask = kinds.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
             if let t = CGEvent.tapCreate(tap:.cgSessionEventTap,place:.headInsertEventTap,options:.defaultTap,
                          eventsOfInterest:mask,callback:monitor,userInfo:Unmanaged.passUnretained(self).toOpaque()) {
@@ -488,6 +499,34 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         }
         guard event.getIntegerValueField(.eventSourceUserData) != syntheticTag else { return true }
         switch kind {
+        case .otherMouseDown:
+            let number = event.getIntegerValueField(.mouseEventButtonNumber)
+            guard m.quickButton.matches(number) else { return true }
+            guard m.enabled, m.mic, format != nil else { return true }
+            if pending || capture { cancel(false); return false }
+            disarm()
+            swallowUntilUp = false
+            let button = CGMouseButton(rawValue:UInt32(number)) ?? .center
+            activity = ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep,.latencyCritical], reason:"Track quick trigger and follow the pointer")
+            triggerImmediate(at:event.location,button:button,allowCopySelection:true)
+            return false
+        case .otherMouseDragged:
+            if capture && !released && activeButton != .left {
+                if m.flickEnabled { updateFlick(event.location) }
+                return false
+            }
+            return true
+        case .otherMouseUp:
+            let number = event.getIntegerValueField(.mouseEventButtonNumber)
+            if capture && !released && activeButton != .left && UInt32(number) == activeButton.rawValue {
+                endListening()
+                return false
+            }
+            if swallowUntilUp && activeButton != .left && UInt32(number) == activeButton.rawValue {
+                swallowUntilUp = false
+                return false
+            }
+            return true
         case .leftMouseDown:
             if pending { cancel(false); return true }
             let plain = event.flags.intersection([.maskCommand,.maskControl,.maskAlternate,.maskShift]).isEmpty
@@ -504,20 +543,24 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             }
             swallowUntilUp = false
             disarm()
-            guard plain, event.getIntegerValueField(.mouseEventClickState) <= 1 else { return true }
+            guard m.holdPreset != .off, plain, event.getIntegerValueField(.mouseEventClickState) <= 1 else { return true }
             // The event and systemUptime use the same monotonic time base.
             let received = now
             let pressed = Double(event.timestamp) / 1_000_000_000
-            hold.down(event.location,at:pressed > 0 ? min(pressed,received) : received)
+            hold.down(event.location,at:pressed > 0 ? min(pressed,received) : received,duration:m.holdPreset.rawValue)
             activity = ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep,.latencyCritical], reason:"Track a long press and follow the pointer")
             scheduleTrigger()
+            let delay = min(DropConfig.ringDelay,hold.duration * 0.25)
             let ring = Timer(timeInterval:1.0/60,repeats:true) { [weak self] _ in self?.updateHold() }
-            ring.fireDate = Date(timeIntervalSinceNow:max(0,hold.remaining(now)-DropConfig.hold+DropConfig.ringDelay))
+            ring.fireDate = Date(timeIntervalSinceNow:max(0,hold.remaining(now)-hold.duration+delay))
             ringTimer = ring
             RunLoop.main.add(ring,forMode:.common)
         case .leftMouseDragged:
             if capture && released {
                 click.move(event.location)
+            } else if capture && !released && activeButton == .left {
+                if m.flickEnabled { updateFlick(event.location) }
+                event.type = .mouseMoved
             } else if capture || swallowUntilUp {
                 event.type = .mouseMoved
             } else if hold.origin != nil {
@@ -526,8 +569,8 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             }
         case .leftMouseUp:
             disarm()
-            swallowUntilUp = false
-            if capture && !released {
+            if activeButton == .left { swallowUntilUp = false }
+            if capture && !released && activeButton == .left {
                 endListening()
             } else if capture, ready, let p = click.up(event.location) {
                 if let selected { confirm(selected,at:p) }
@@ -584,9 +627,17 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         guard hold.origin != nil else { return }
         guard hold.due(now) else { scheduleTrigger(); return }
         guard CGEventSource.buttonState(.hidSystemState,button:.left),
-              m.enabled, m.mic, let format else { disarm(); return }
+              m.enabled, m.mic, format != nil else { disarm(); return }
         if let p = CGEvent(source:nil)?.location { hold.moved(p) }
-        guard hold.origin != nil else { disarm(); return }
+        guard let origin = hold.origin else { disarm(); return }
+        beginCapture(at:origin,button:.left,allowCopySelection:false)
+    }
+    private func triggerImmediate(at origin:CGPoint,button:CGMouseButton,allowCopySelection:Bool) {
+        guard m.enabled, m.mic, format != nil else { disarm(); return }
+        beginCapture(at:origin,button:button,allowCopySelection:allowCopySelection)
+    }
+    private func beginCapture(at origin:CGPoint,button:CGMouseButton,allowCopySelection:Bool) {
+        guard let format else { disarm(); return }
         guard AVCaptureDevice.authorizationStatus(for:.audio) == .authorized else {
             disarm()
             hud.toast(VoiceError.permission.localizedDescription)
@@ -595,6 +646,10 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         let warmed = primed
         primed = nil
         capture = true
+        activeButton = button
+        flick.begin(at:origin)
+        selectedContext = nil
+        forceClickPaste = false
         disarm()
         sequence += 1
         let id = sequence
@@ -605,6 +660,20 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         ready = false
         timedOut = false
         audioStatus = CaptureStatus()
+        if m.access, let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != getpid() {
+            let pid = front.processIdentifier
+            if let axSelection = DropTarget.selectedText(process:pid) {
+                selectedContext = axSelection
+            } else if allowCopySelection {
+                DropTarget.copySelectedText(process:pid) { [weak self] copied in
+                    guard let self, self.sequence == id, self.capture, !self.released,
+                          let copied, !copied.isEmpty else { return }
+                    self.selectedContext = copied
+                    self.showCapture()
+                }
+            }
+        }
         showCapture()
         updateIcon()
         let voice = warmed ?? Voice(format:format,language:language)
@@ -682,9 +751,36 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             startTracking()
         } catch { fail("Microphone unavailable. Check Sound settings.") }
     }
+    private func flickColor(for action:FlickAction) -> NSColor? {
+        switch action {
+        case .polish: return NSColor(srgbRed:0.20,green:0.83,blue:0.60,alpha:1)
+        case .translate: return NSColor(srgbRed:0.22,green:0.74,blue:0.97,alpha:1)
+        case .hold: return NSColor(srgbRed:0.98,green:0.75,blue:0.14,alpha:1)
+        case .cancel: return NSColor(srgbRed:0.97,green:0.44,blue:0.44,alpha:1)
+        case .none: return nil
+        }
+    }
+    private static let rewriteAccent = NSColor(srgbRed:0.51,green:0.55,blue:0.97,alpha:1)
+    private func updateFlick(_ point:CGPoint) {
+        guard m.flickEnabled, capture, !released else { return }
+        let before = flick.action
+        let next = flick.update(to:point)
+        if next != before { showCapture() }
+    }
     private func showCapture() {
         guard capture, !released, !ready, !finishing else { return }
         let text = streamingText.isEmpty ? value : streamingText
+        if m.flickEnabled && flick.action != .none {
+            let mode:BubbleMode = audioStatus.phase == .listening ? .record : .finish
+            hud.show(mode,flick.action.badge,text,accent:flickColor(for:flick.action))
+            return
+        }
+        if selectedContext != nil {
+            let label = audioStatus.phase == .starting ? "Rewrite · Starting mic…" : "Rewrite · Listening…"
+            let mode:BubbleMode = audioStatus.phase == .listening ? .record : .finish
+            hud.show(mode,label,text,accent:Self.rewriteAccent)
+            return
+        }
         switch audioStatus.phase {
         case .starting: hud.show(.finish,"Starting mic…")
         case .reconnecting: hud.show(.finish,"Reconnecting mic…")
@@ -731,7 +827,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         hud.move()
         if !released {
             // A missed mouse-up must not keep the microphone open.
-            if now-started > 0.3 && !CGEventSource.buttonState(.hidSystemState,button:.left) {
+            if now-started > 0.3 && !CGEventSource.buttonState(.hidSystemState,button:activeButton) {
                 endListening()
             } else { checkMicrophone() }
         } else if ready && !pending {
@@ -741,6 +837,12 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
 
     private func endListening() {
         guard !released else { return }
+        let action = m.flickEnabled ? flick.action : .none
+        if action == .cancel {
+            cancel(true)
+            return
+        }
+        if action == .hold { forceClickPaste = true }
         released = true
         disarm()
         // Seal synchronously on mouse-up, before any delayed device startup
@@ -797,7 +899,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         }
     }
     private func freeze() {
-        guard localJob == nil, !ready else { return }
+        guard localJob == nil, !ready, aiTask == nil else { return }
         if let result = localResult {
             if language == .mandarin || value.isEmpty {
                 value = LocalASR.choose(result,preview:value)
@@ -805,7 +907,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
             localResult = nil
         }
         guard !value.isEmpty else { fail(audioStatus.emptyMessage(timedOut:timedOut)); return }
-        guard let audio = clip, m.cloud else { markReady(); return }
+        guard let audio = clip, m.cloud else { finishWithOptionalAI(); return }
         clip = nil
         guard let wav = audio.take() else { useLocal("Recording too long"); return }
         guard let key = Vault.read() else { useLocal("Check Keychain"); return }
@@ -818,26 +920,76 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
                 guard let self, self.sequence == id, !Task.isCancelled else { return }
                 self.value = text
                 self.m.cloudMessage = ""
-                self.markReady()
+                self.finishWithOptionalAI()
             } catch {
                 guard let self, self.sequence == id, !Task.isCancelled else { return }
                 self.useLocal((error as? SpeechService.Failure)?.message ?? "Network timeout")
             }
         }
     }
+    private func finishWithOptionalAI() {
+        let flickAction = m.flickEnabled ? flick.action : .none
+        let selection = selectedContext
+        selectedContext = nil
+        flick.reset()
+        let aiAction:AIAction?
+        let accent:NSColor?
+        switch flickAction {
+        case .polish:
+            aiAction = .polish
+            accent = flickColor(for:.polish)
+        case .translate:
+            aiAction = .translate
+            accent = flickColor(for:.translate)
+        default:
+            if let selection {
+                aiAction = .rewrite(selection:selection)
+                accent = Self.rewriteAccent
+            } else {
+                aiAction = nil
+                accent = nil
+            }
+        }
+        guard let aiAction else { markReady(); return }
+        guard let config = AIConfig.resolved() else {
+            fallback = "Set AI key in Settings · Using raw text"
+            markReady()
+            return
+        }
+        let rawText = value
+        let id = sequence
+        finishing = true
+        hud.show(.finish,aiAction.label,rawText,accent:accent)
+        aiTask = Task { @MainActor [weak self] in
+            do {
+                let transformed = try await AIService.transform(rawText,action:aiAction,config:config)
+                guard let self, self.sequence == id, !Task.isCancelled else { return }
+                self.aiTask = nil
+                self.value = transformed
+                self.markReady()
+            } catch {
+                guard let self, self.sequence == id, !Task.isCancelled else { return }
+                self.aiTask = nil
+                let message = (error as? AIService.Failure)?.message ?? "AI timeout"
+                self.fallback = message + " · Using raw text"
+                self.markReady()
+            }
+        }
+    }
     private func useLocal(_ reason:String) {
         fallback = reason + " · Using local text"
         m.cloudMessage = fallback ?? ""
-        markReady()
+        finishWithOptionalAI()
     }
     private func markReady() {
         let id = sequence
         clip = nil
         remote = nil
+        aiTask = nil
         ready = true
         finishing = false
         history.save(value)
-        if released && m.pasteMode == .auto && m.access,
+        if released && m.pasteMode == .auto && !forceClickPaste && m.access,
            let front = NSWorkspace.shared.frontmostApplication {
             let pid = front.processIdentifier
             if pid != getpid() {
@@ -1035,6 +1187,8 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         released = false; value = ""; ready = false; finishing = false
         live?.cancel(); live = nil; streamingText = ""; localDone = false
         remote?.cancel(); remote = nil; clip = nil
+        aiTask?.cancel(); aiTask = nil
+        selectedContext = nil; flick.reset(); forceClickPaste = false; activeButton = .left
         localJob?.cancel(); localJob = nil; localClip = nil; localResult = nil
         invalidateClick()
         hover = nil; lastPoint = nil; lastProbe = -1

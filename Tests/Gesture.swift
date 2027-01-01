@@ -4,11 +4,15 @@
 extension Controller {
     func checkGesture() {
         let savedPasteMode = UserDefaults.standard.string(forKey:"pasteMode")
+        let savedFlick = UserDefaults.standard.object(forKey:"flickEnabled") as? Bool
         func restorePasteMode() {
             if let savedPasteMode { UserDefaults.standard.set(savedPasteMode,forKey:"pasteMode") }
             else { UserDefaults.standard.removeObject(forKey:"pasteMode") }
+            if let savedFlick { UserDefaults.standard.set(savedFlick,forKey:"flickEnabled") }
+            else { UserDefaults.standard.removeObject(forKey:"flickEnabled") }
         }
         m.pasteMode = .click
+        m.flickEnabled = true
         status = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
         let pad = NSView(frame:NSRect(x:0,y:0,width:300,height:120))
         window = NSWindow(contentRect:pad.frame,styleMask:[.titled],backing:.buffered,defer:false)
@@ -116,6 +120,13 @@ extension Controller {
                     precondition(m.pasteMode == .auto)
                     menuNeedsUpdate(menu)
                     precondition(menu.item(withTitle:"Auto-Paste at Cursor")?.state == .on)
+                    guard let flickItem = menu.item(withTitle:"Flick Gestures (↑↓←→)") else { fatalError("Missing Flick menu item") }
+                    precondition(flickItem.state == .on)
+                    menu.performActionForItem(at:menu.index(of:flickItem))
+                    precondition(!m.flickEnabled)
+                    menuNeedsUpdate(menu)
+                    precondition(menu.item(withTitle:"Flick Gestures (↑↓←→)")?.state == .off)
+                    m.flickEnabled = true
                     m.pasteMode = .click
                     precondition(menu.item(withTitle: "Disable")?.action == #selector(toggle))
                     m.enabled = false
