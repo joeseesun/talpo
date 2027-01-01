@@ -410,7 +410,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
                 m.retry = false
                 m.loaded = true
                 m.engine = "On-device dictation"
-                if language == .mandarin && audio.sampleRate == 16000 && audio.channelCount == 1 &&
+                if language.supportsLocalASR && audio.sampleRate == 16000 && audio.channelCount == 1 &&
                     audio.commonFormat == .pcmFormatInt16 {
                     LocalASR.shared.warm { [weak self] loaded in
                         guard let self, self.preparation == id else { return }
@@ -612,7 +612,7 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
         clip = m.cloud ? Clip() : nil
         // Capture the chosen provider at press time. No local clip may be
         // repurposed for a network request, even if settings change mid-press.
-        localClip = m.provider == .local && language == .mandarin && format.sampleRate == 16000
+        localClip = m.provider == .local && language.supportsLocalASR && format.sampleRate == 16000
             && format.channelCount == 1 && format.commonFormat == .pcmFormatInt16 ? Clip() : nil
         localResult = nil
         voice.clip = localClip ?? clip
@@ -799,7 +799,9 @@ final class Controller: NSObject,NSApplicationDelegate,NSMenuDelegate {
     private func freeze() {
         guard localJob == nil, !ready else { return }
         if let result = localResult {
-            value = LocalASR.choose(result,preview:value)
+            if language == .mandarin || value.isEmpty {
+                value = LocalASR.choose(result,preview:value)
+            }
             localResult = nil
         }
         guard !value.isEmpty else { fail(audioStatus.emptyMessage(timedOut:timedOut)); return }

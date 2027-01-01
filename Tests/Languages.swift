@@ -6,9 +6,12 @@ import Speech
         let name = "talpo.test." + UUID().uuidString
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
-        precondition(Language.preferred(in: defaults) == .english)
+        precondition(Language.preferred(in: defaults, systemLanguages: ["en-US"]) == .english)
+        precondition(Language.preferred(in: defaults, systemLanguages: ["zh-Hans-CN", "en-US"]) == .mandarin)
+        precondition(Language.preferred(in: defaults, systemLanguages: ["ja-JP"]) == .japanese)
         defaults.set("Unknown", forKey: "dictation")
-        precondition(Language.preferred(in: defaults) == .english)
+        precondition(Language.preferred(in: defaults, systemLanguages: ["en-US"]) == .english)
+        precondition(Language.preferred(in: defaults, systemLanguages: ["xx-XX"]) == .english)
         let all = Language.allCases
         precondition(all.first == .english && Set(all.map { $0.locale.identifier }).count >= 8)
         var pinned = [Locale]()

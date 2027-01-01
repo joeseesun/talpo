@@ -111,8 +111,33 @@ enum Language: String, CaseIterable {
     case italian = "Italian"
     case portuguese = "Portuguese"
 
-    static func preferred(in defaults: UserDefaults = .standard) -> Language {
-        Language(rawValue: defaults.string(forKey: "dictation") ?? "") ?? .english
+    static func preferred(in defaults: UserDefaults = .standard,
+                          systemLanguages: [String] = Locale.preferredLanguages) -> Language {
+        if let saved = Language(rawValue: defaults.string(forKey: "dictation") ?? "") {
+            return saved
+        }
+        for id in systemLanguages {
+            let prefix = id.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first ?? ""
+            switch prefix {
+            case "zh": return .mandarin
+            case "ja": return .japanese
+            case "ko": return .korean
+            case "es": return .spanish
+            case "fr": return .french
+            case "de": return .german
+            case "it": return .italian
+            case "pt": return .portuguese
+            case "en": return .english
+            default: continue
+            }
+        }
+        return .english
+    }
+    var supportsLocalASR: Bool {
+        switch self {
+        case .mandarin, .english, .japanese, .korean: return true
+        default: return false
+        }
     }
     var locale: Locale {
         let id: String
