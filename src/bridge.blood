@@ -33,6 +33,7 @@ pub extern service VocoMac {
         lang_code: std.ffi.CStr,
         auto_paste: i32,
         hotkey_mode: i32,
+        hotkey_single_tap: i32,
         translate_hotkey: i32,
         hold_ms: i32,
         quick_button: i32,

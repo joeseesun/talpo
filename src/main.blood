@@ -9,6 +9,8 @@ fn hotkey_mode_int(hk: str) -> i32 {
         "right_control" => 4
         "opt_space" => 5
         "ctrl_space" => 6
+        "left_command" => 8
+        "left_control" => 9
         _ => 7
     }
 }
@@ -74,6 +76,7 @@ fn sync_native(s: AppState) needs { voco.bridge.VocoMac } {
     } else {
         2i32
     }
+    let hk_single = if s.cfg.hotkey_lock_mode == "single" { 1i32 } else { 0i32 }
     let lang = s.cfg.dictation_lang.clone()
     let terms = s.cfg.asr_terms.clone()
     let proxy = s.cfg.proxy.clone()
@@ -83,6 +86,7 @@ fn sync_native(s: AppState) needs { voco.bridge.VocoMac } {
                 voco.bridge.VocoMac.sync_config(
                     enabled, lc, auto_p,
                     hotkey_mode_int(s.cfg.hotkey_trigger),
+                    hk_single,
                     translate_hotkey_int(s.cfg.translate_hotkey),
                     s.cfg.hold_preset_ms.to_i32(),
                     quick_btn_int(s.cfg.quick_button),
@@ -697,8 +701,15 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 4 => "right_control"
                 5 => "opt_space"
                 6 => "ctrl_space"
+                8 => "left_command"
+                9 => "left_control"
                 _ => "off"
             }
+            let _ = voco.config.save(s.cfg)
+            sync_native(s)
+        }
+        .SetHotkeyLockSingle(single) => {
+            s.cfg.hotkey_lock_mode = if single { "single" } else { "double" }
             let _ = voco.config.save(s.cfg)
             sync_native(s)
         }

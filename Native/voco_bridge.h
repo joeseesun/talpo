@@ -46,7 +46,8 @@ void voco_sync_config(
     int32_t enabled,
     const char *lang_code,
     int32_t auto_paste,
-    int32_t hotkey_mode,      // 0=right_option, 1=left_option, 2=right_command, 3=fn, 4=right_control, 5=opt_space, 6=ctrl_space, 7=off
+    int32_t hotkey_mode,      // 0=right_option, 1=left_option, 2=right_command, 3=fn, 4=right_control, 5=opt_space, 6=ctrl_space, 7=off, 8=left_command, 9=left_control
+    int32_t hotkey_single_tap,
     int32_t translate_hotkey, // 0=opt_shift_space, 1=ctrl_shift_t, 2=off
     int32_t hold_ms,          // 0=off, 250, 350, 500, 800
     int32_t quick_button,     // 0=side, 1=middle, 2=off

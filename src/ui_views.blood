@@ -504,8 +504,10 @@ fn hotkey_display(hk: str) -> str {
         "right_option" => "右 ⌥"
         "left_option" => "左 ⌥"
         "right_command" => "右 ⌘"
+        "left_command" => "左 ⌘"
         "fn" => "Fn"
         "right_control" => "右 ⌃"
+        "left_control" => "左 ⌃"
         "opt_space" => "⌥ Space"
         "ctrl_space" => "⌃ Space"
         _ => ""
@@ -539,7 +541,8 @@ fn primary_trigger_line(cfg: voco.config.AppConfig) -> str {
         if is_combo_hotkey(cfg.hotkey_trigger) {
             "短按 ${hk_lbl} 持续录音  ·  长按说话${end}"
         } else {
-            "按住 ${hk_lbl} 说话${end}  ·  双击持续录音"
+            let lock_lbl = if cfg.hotkey_lock_mode == "single" { "单击持续录音" } else { "双击持续录音" }
+            "按住 ${hk_lbl} 说话${end}  ·  ${lock_lbl}"
         }
     } else if cfg.hold_preset_ms > 0 {
         "左键长按 ${hold_label(cfg.hold_preset_ms)} 进入语音输入"
@@ -857,18 +860,30 @@ fn draw_basic_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                         pill_btn(p, mut v, "hk_0", "右 ⌥", s.cfg.hotkey_trigger == "right_option", .SetHotkey(0))
                         pill_btn(p, mut v, "hk_1", "左 ⌥", s.cfg.hotkey_trigger == "left_option", .SetHotkey(1))
                         pill_btn(p, mut v, "hk_2", "右 ⌘", s.cfg.hotkey_trigger == "right_command", .SetHotkey(2))
+                        pill_btn(p, mut v, "hk_8", "左 ⌘", s.cfg.hotkey_trigger == "left_command", .SetHotkey(8))
                         pill_btn(p, mut v, "hk_3", "Fn", s.cfg.hotkey_trigger == "fn", .SetHotkey(3))
-                        pill_btn(p, mut v, "hk_4", "右 ⌃", s.cfg.hotkey_trigger == "right_control", .SetHotkey(4))
                     }
                     v.row("hk_r2", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                        pill_btn(p, mut v, "hk_4", "右 ⌃", s.cfg.hotkey_trigger == "right_control", .SetHotkey(4))
+                        pill_btn(p, mut v, "hk_9", "左 ⌃", s.cfg.hotkey_trigger == "left_control", .SetHotkey(9))
                         pill_btn(p, mut v, "hk_5", "⌥ Space", s.cfg.hotkey_trigger == "opt_space", .SetHotkey(5))
                         pill_btn(p, mut v, "hk_6", "⌃ Space", s.cfg.hotkey_trigger == "ctrl_space", .SetHotkey(6))
                         pill_btn(p, mut v, "hk_7", "关闭", s.cfg.hotkey_trigger == "off", .SetHotkey(7))
+                    }
+                    if s.cfg.hotkey_trigger != "off" && !is_combo_hotkey(s.cfg.hotkey_trigger) {
+                        v.row("hkl_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                            v.text("hkl_lbl", "持续录音", mut_st)
+                            v.spacer("hkl_sp", .Fill, .Fixed(1.0))
+                            pill_btn(p, mut v, "hkl_double", "双击", s.cfg.hotkey_lock_mode != "single", .SetHotkeyLockSingle(false))
+                            pill_btn(p, mut v, "hkl_single", "单击", s.cfg.hotkey_lock_mode == "single", .SetHotkeyLockSingle(true))
+                        }
                     }
                     let hk_desc = if s.cfg.hotkey_trigger == "off" {
                         "已关闭键盘触发"
                     } else if is_combo_hotkey(s.cfg.hotkey_trigger) {
                         "短按切换持续录音 · 长按说话松开粘贴 · Esc 取消"
+                    } else if s.cfg.hotkey_lock_mode == "single" {
+                        "按住说话松开粘贴 · 单击持续录音 · Esc 取消"
                     } else {
                         "按住说话松开粘贴 · 双击持续录音 · Esc 取消"
                     }

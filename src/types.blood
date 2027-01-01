@@ -66,6 +66,7 @@ pub enum Msg {
     SetLang(u64)
     SetPasteAuto(bool)
     SetHotkey(u64)
+    SetHotkeyLockSingle(bool)
     SetTranslateHotkey(u64)
     SetHoldMs(u64)
     SetQuickBtn(u64)

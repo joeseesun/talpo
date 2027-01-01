@@ -136,7 +136,8 @@ static BOOL g_quitting = NO;
 static BOOL g_close_hook_installed = NO;
 static BOOL g_enabled = YES;
 static BOOL g_auto_paste = YES;
-static int32_t g_hotkey_mode = 0;      // 0=R-Opt, 1=L-Opt, 2=R-Cmd, 3=Fn, 4=R-Ctrl, 5=Opt+Space, 6=Ctrl+Space, 7=off
+static int32_t g_hotkey_mode = 0;      // 0=R-Opt, 1=L-Opt, 2=R-Cmd, 3=Fn, 4=R-Ctrl, 5=Opt+Space, 6=Ctrl+Space, 7=off, 8=L-Cmd, 9=L-Ctrl
+static BOOL g_hotkey_single_tap = NO;
 static int32_t g_translate_hotkey = 0; // 0=Opt+Shift+Space, 1=Ctrl+Shift+T, 2=off
 static int32_t g_hold_ms = 350;
 static int32_t g_quick_button = 0;     // 0=side, 1=middle, 2=off
@@ -1223,7 +1224,7 @@ static NSColor *voco_flick_color(NSString *act) {
 }
 
 static BOOL voco_hotkey_is_modifier_mode(void) {
-    return g_hotkey_mode >= 0 && g_hotkey_mode <= 4;
+    return (g_hotkey_mode >= 0 && g_hotkey_mode <= 4) || g_hotkey_mode == 8 || g_hotkey_mode == 9;
 }
 
 static CGKeyCode voco_hotkey_code(void) {
@@ -1233,6 +1234,8 @@ static CGKeyCode voco_hotkey_code(void) {
         case 2: return 54; // Right Command
         case 3: return 63; // Fn
         case 4: return 62; // Right Control
+        case 8: return 55; // Left Command
+        case 9: return 59; // Left Control
         default: return 0xFFFF;
     }
 }
@@ -1241,9 +1244,11 @@ static CGEventFlags voco_hotkey_flag(void) {
     switch (g_hotkey_mode) {
         case 0:
         case 1: return kCGEventFlagMaskAlternate;
-        case 2: return kCGEventFlagMaskCommand;
+        case 2:
+        case 8: return kCGEventFlagMaskCommand;
         case 3: return kCGEventFlagMaskSecondaryFn;
-        case 4: return kCGEventFlagMaskControl;
+        case 4:
+        case 9: return kCGEventFlagMaskControl;
         default: return 0;
     }
 }
@@ -1380,6 +1385,7 @@ static void voco_restore_output_mute(VocoNative *s) {
                        CGEventMaskBit(kCGEventOtherMouseDragged) |
                        CGEventMaskBit(kCGEventMouseMoved) |
                        CGEventMaskBit(kCGEventRightMouseDown) |
+                       CGEventMaskBit(kCGEventScrollWheel) |
                        CGEventMaskBit(kCGEventKeyDown) |
                        CGEventMaskBit(kCGEventKeyUp) |
                        CGEventMaskBit(kCGEventFlagsChanged);
@@ -1439,8 +1445,10 @@ static void voco_restore_output_mute(VocoNative *s) {
         @[@0, @"right_option", @"右 ⌥"],
         @[@1, @"left_option", @"左 ⌥"],
         @[@2, @"right_command", @"右 ⌘"],
+        @[@8, @"left_command", @"左 ⌘"],
         @[@3, @"fn", @"Fn"],
         @[@4, @"right_control", @"右 ⌃"],
+        @[@9, @"left_control", @"左 ⌃"],
         @[@5, @"opt_space", @"⌥ Space"],
         @[@6, @"ctrl_space", @"⌃ Space"],
         @[@7, @"off", @"关闭"]
@@ -1521,6 +1529,15 @@ static void voco_restore_output_mute(VocoNative *s) {
     voco_push_event(VOCO_EV_QUIT, NULL, NULL, 0);
 }
 
+- (void)markHotkeyChorded {
+    if (self.hotkeyDown && !self.capturing) {
+        self.hotkeyChorded = YES;
+        self.hasLastTap = NO;
+        [self.hotkeyTimer invalidate];
+        self.hotkeyTimer = nil;
+    }
+}
+
 // ---- Global Event Tap ----
 - (BOOL)handleEventType:(CGEventType)type event:(CGEventRef)event {
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
@@ -1531,6 +1548,10 @@ static void voco_restore_output_mute(VocoNative *s) {
     NSPoint loc = CGEventGetLocation(event);
     double now = CACurrentMediaTime();
 
+    if (type == kCGEventScrollWheel) {
+        [self markHotkeyChorded];
+        return YES;
+    }
     if (type == kCGEventMouseMoved) {
         if (self.capturing && !self.finishing && self.activeTrigger == 2 && g_flick_enabled) {
             [self updateFlickTo:loc];
@@ -1566,9 +1587,7 @@ static void voco_restore_output_mute(VocoNative *s) {
                 // Target modifier was physically released while reporting another keycode
             } else {
                 if (!self.capturing && (flags & others) && self.hotkeyDown) {
-                    self.hotkeyChorded = YES;
-                    self.hasLastTap = NO;
-                    [self.hotkeyTimer invalidate]; self.hotkeyTimer = nil;
+                    [self markHotkeyChorded];
                 }
                 return YES;
             }
@@ -1586,11 +1605,15 @@ static void voco_restore_output_mute(VocoNative *s) {
                 if ((now - self.captureStart) < 0.35 && !self.heardSignal) {
                     return YES;
                 }
+                self.hotkeyChorded = YES;
+                self.hasLastTap = NO;
+                [self.hotkeyTimer invalidate]; self.hotkeyTimer = nil;
                 [self finishListening];
                 return YES;
             }
-            if (self.hasLastTap && (now - self.lastTapUp) <= 0.42) {
+            if (!g_hotkey_single_tap && self.hasLastTap && (now - self.lastTapUp) <= 0.42) {
                 self.hasLastTap = NO;
+                self.hotkeyChorded = YES;
                 [self.hotkeyTimer invalidate]; self.hotkeyTimer = nil;
                 [self beginCaptureAt:loc trigger:2 btn:0 locked:YES allowCopy:YES];
             } else {
@@ -1600,7 +1623,7 @@ static void voco_restore_output_mute(VocoNative *s) {
                 self.hotkeyTimer = [NSTimer scheduledTimerWithTimeInterval:0.22 repeats:NO block:^(NSTimer * _Nonnull t) {
                     (void)t;
                     VocoNative *s = ws;
-                    if (s && s.hotkeyDown && !s.hotkeyChorded && !s.capturing && g_enabled) {
+                    if (s && s.hotkeyDown && !s.hotkeyChorded && !s.capturing && !s.finishing && g_enabled) {
                         CGEventRef curEv = CGEventCreate(NULL);
                         CGPoint cur = curEv ? CGEventGetLocation(curEv) : loc;
                         if (curEv) CFRelease(curEv);
@@ -1611,15 +1634,22 @@ static void voco_restore_output_mute(VocoNative *s) {
                 [[NSRunLoop mainRunLoop] addTimer:self.hotkeyTimer forMode:NSRunLoopCommonModes];
             }
         } else {
-            BOOL wasCapturing = (self.capturing && !self.finishing && self.activeTrigger == 2 && !self.locked);
+            BOOL wasHoldCapturing = (self.capturing && !self.finishing && self.activeTrigger == 2 && !self.locked);
+            BOOL wasDown = self.hotkeyDown;
             self.hotkeyDown = NO;
             [self.hotkeyTimer invalidate]; self.hotkeyTimer = nil;
-            if (wasCapturing) {
+            if (wasHoldCapturing) {
                 voco_diag(@"holdRelease src=flagsChanged");
                 [self finishListening];
-            } else if (!self.hotkeyChorded && (now - self.hotkeyDownAt) <= 0.28) {
-                self.hasLastTap = YES;
-                self.lastTapUp = now;
+            } else if (wasDown && !self.capturing && !self.finishing && !self.hotkeyChorded && (now - self.hotkeyDownAt) <= 0.28) {
+                if (g_hotkey_single_tap) {
+                    self.hasLastTap = NO;
+                    voco_diag(@"singleTapLock trigger=2");
+                    [self beginCaptureAt:loc trigger:2 btn:0 locked:YES allowCopy:YES];
+                } else {
+                    self.hasLastTap = YES;
+                    self.lastTapUp = now;
+                }
             } else {
                 self.hasLastTap = NO;
             }
@@ -1627,6 +1657,7 @@ static void voco_restore_output_mute(VocoNative *s) {
         return YES;
     }
     if (type == kCGEventOtherMouseDown) {
+        [self markHotkeyChorded];
         int64_t btn = CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber);
         BOOL match = (g_quick_button == 0 && (btn == 3 || btn == 4)) || (g_quick_button == 1 && btn == 2);
         if (!match || !g_enabled) return YES;
@@ -1635,6 +1666,7 @@ static void voco_restore_output_mute(VocoNative *s) {
         return NO;
     }
     if (type == kCGEventOtherMouseDragged) {
+        [self markHotkeyChorded];
         if (self.capturing && !self.finishing && self.activeTrigger == 1 && g_flick_enabled) {
             [self updateFlickTo:loc];
             return NO;
@@ -1650,6 +1682,7 @@ static void voco_restore_output_mute(VocoNative *s) {
         return YES;
     }
     if (type == kCGEventLeftMouseDown) {
+        [self markHotkeyChorded];
         if (self.ready) {
             CGEventFlags rmods = CGEventGetFlags(event) & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift);
             if (rmods == 0) {
@@ -1693,6 +1726,7 @@ static void voco_restore_output_mute(VocoNative *s) {
         return YES;
     }
     if (type == kCGEventLeftMouseDragged) {
+        [self markHotkeyChorded];
         if (self.ready) {
             [self.hud moveNearCursor];
             if (self.readyClickDown && hypot(loc.x - self.readyClickOrigin.x, loc.y - self.readyClickOrigin.y) > 9.0) {
@@ -1740,6 +1774,7 @@ static void voco_restore_output_mute(VocoNative *s) {
         return YES;
     }
     if (type == kCGEventKeyDown || type == kCGEventRightMouseDown) {
+        [self markHotkeyChorded];
         if (type == kCGEventKeyDown) {
             CGKeyCode code = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
             CGEventFlags mods = CGEventGetFlags(event) & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift);
@@ -1797,9 +1832,7 @@ static void voco_restore_output_mute(VocoNative *s) {
             }
 
             if (self.hotkeyDown && !self.capturing) {
-                self.hotkeyChorded = YES;
-                self.hasLastTap = NO;
-                [self.hotkeyTimer invalidate]; self.hotkeyTimer = nil;
+                [self markHotkeyChorded];
             }
         }
         [self disarmHold];
@@ -2521,6 +2554,7 @@ void voco_sync_config(
     const char *lang_code,
     int32_t auto_paste,
     int32_t hotkey_mode,
+    int32_t hotkey_single_tap,
     int32_t translate_hotkey,
     int32_t hold_ms,
     int32_t quick_button,
@@ -2536,6 +2570,7 @@ void voco_sync_config(
     g_enabled = (enabled != 0);
     g_auto_paste = (auto_paste != 0);
     g_hotkey_mode = hotkey_mode;
+    g_hotkey_single_tap = (hotkey_single_tap != 0);
     g_translate_hotkey = translate_hotkey;
     g_hold_ms = hold_ms;
     g_quick_button = quick_button;

@@ -20,6 +20,7 @@ pub struct AppConfig {
     pub dictation_lang: str = "zh"
     pub paste_mode: str = "auto"
     pub hotkey_trigger: str = "right_option"
+    pub hotkey_lock_mode: str = "double"
     pub translate_hotkey: str = "opt_shift_space"
     pub hold_preset_ms: u64 = 350
     pub quick_button: str = "side"
@@ -263,4 +264,18 @@ test "legacy config json decodes with defaults for new fields" {
     assert(decoded.filler_scrub)
     assert(decoded.app_aware)
     assert(decoded.local_asr_id == "sensevoice-builtin")
+    assert(decoded.hotkey_lock_mode == "double")
+}
+
+test "hotkey left_command left_control and single lock mode round-trip" {
+    let cfg = default_config()
+    cfg.hotkey_trigger = "left_command"
+    cfg.hotkey_lock_mode = "single"
+    let decoded = decode_json(encode_json(cfg))
+    assert(decoded.hotkey_trigger == "left_command")
+    assert(decoded.hotkey_lock_mode == "single")
+    cfg.hotkey_trigger = "left_control"
+    let decoded2 = decode_json(encode_json(cfg))
+    assert(decoded2.hotkey_trigger == "left_control")
+    assert(decoded2.hotkey_lock_mode == "single")
 }
