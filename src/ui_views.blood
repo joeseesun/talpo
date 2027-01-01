@@ -1540,11 +1540,15 @@ fn draw_voice_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
             }
 
             if !is_cloud {
-                // Scanned Local Offline ASR Models
+                // Built-in, Downloadable Sip Catalog, and Scanned Local Offline ASR Models
+                let ready_count = 0u64
+                for i in 0..s.local_asr_models.len() {
+                    if s.local_asr_models[i].ready { ready_count += 1 }
+                }
                 v.col("loc_sec", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
                     v.row("loc_hdr", ui.Box { w: .Fill, align: .Center }) { mut v =>
                         let gst = st_group(p, mut v)
-                        v.text("loc_lbl", "已安装的本机模型（${s.local_asr_models.len()}）", gst)
+                        v.text("loc_lbl", "离线语音模型（${ready_count}/${s.local_asr_models.len()} 可用）", gst)
                         v.spacer("loc_sp", .Fill, .Fixed(1.0))
                         quiet_btn(p, mut v, "btn_scan_asr", "扫描本机", .ScanLocalAsr)
                     }
@@ -1552,34 +1556,57 @@ fn draw_voice_tab(p: Palette, s: voco.AppState, mut v: ui.View<voco.Msg>) {
                         for i in 0..s.local_asr_models.len() {
                             if i > 0 { divider(p, mut v, "ld_${i}") }
                             let m = s.local_asr_models[i]
-                            let selected = s.cfg.local_asr_id == m.id
+                            let selected = s.cfg.local_asr_id == m.id && m.ready
+                            let is_dl = s.downloading_asr_id == m.id && !s.downloading_asr_id.is_empty()
                             let size_txt = if m.size_mb > 0 { "${m.size_mb} MB" } else { "系统自带" }
-                            let meta_txt = if m.ready { "${m.source}  ·  ${size_txt}" } else { "${m.source}  ·  准备中…" }
-                            let row_st = v.style(ui.Style {
+                            let meta_txt = if is_dl {
+                                if s.downloading_asr_pct >= 0 {
+                                    "${s.downloading_asr_msg} · ${s.downloading_asr_pct}%"
+                                } else {
+                                    s.downloading_asr_msg.clone()
+                                }
+                            } else if m.ready {
+                                if m.note.is_empty() {
+                                    "${m.source} · ${size_txt}"
+                                } else {
+                                    "${m.source} · ${size_txt} · ${m.note}"
+                                }
+                            } else if m.installed && !m.ready {
+                                "${m.source} · ${size_txt} · 需补全运行组件"
+                            } else {
+                                "${size_txt} · ${m.note}"
+                            }
+                            let hit_st = v.style(ui.Style {
                                 bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
                                 hover_bg: .Some(p.surface)
                                 pressed_bg: .Some(p.surface_press)
                                 radius: 6.0
-                                pad: ui.Insets.xy(4.0, 11.0)
+                                pad: ui.Insets.xy(4.0, 10.0)
                             })
-                            v.row("lm_${i}", ui.Box { w: .Fill, gap: 10.0, style: row_st, align: .Center }) { mut v =>
-                                radio_dot(p, mut v, "lmd_${i}", selected)
-                                v.col("lmm_${i}", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                                    v.text("lmn_${i}", m.name, lbl_st)
-                                    v.text("lms_${i}", meta_txt, mut_st)
+                            v.row("lm_row_${i}", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                                v.row("lm_${i}", ui.Box { w: .Fill, gap: 10.0, style: hit_st, align: .Center }) { mut v =>
+                                    radio_dot(p, mut v, "lmd_${i}", selected)
+                                    v.col("lmm_${i}", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                        v.text("lmn_${i}", m.name, lbl_st)
+                                        v.text("lms_${i}", meta_txt, if is_dl { sec_st } else { mut_st })
+                                    }
                                 }
-                                if selected {
+                                v.on_click(.SelectLocalAsr(i))
+                                if is_dl {
+                                    quiet_btn(p, mut v, "lm_cancel_${i}", "取消", .CancelLocalAsrDownload)
+                                } else if m.ready && selected {
                                     v.text("lm_act_${i}", "使用中", ok_st)
+                                } else if !m.ready && m.downloadable {
+                                    ghost_btn(p, mut v, "lm_dl_${i}", if m.installed { "补全组件" } else { "下载" }, .DownloadLocalAsr(i))
                                 }
                             }
-                            v.on_click(.SelectLocalAsr(i))
                         }
                     }
                     if !s.local_asr_status.is_empty() {
                         let lst = st_status(p, mut v, s.local_asr_status)
                         v.text("loc_stat", s.local_asr_status, lst)
                     } else {
-                        caption(p, mut v, "loc_cap", "会自动发现 Sip、SubCast、Rockshot 和本机已安装的离线模型。")
+                        caption(p, mut v, "loc_cap", "内置模型可一键下载，也会自动复用 Sip、SubCast、Zap 和本机已装模型。")
                     }
                 }
 
@@ -1857,8 +1884,9 @@ test "mode cards, toggle rows, and list rows are clickable across their full bou
     let st = voco.AppState { tab: .Voice, voice_tab: .Asr }
     st.cfg.asr_mode = "local"
     st.local_asr_models = [
-        voco.local_asr.LocalAsrModel { id: "m0", name: "SenseVoice", engine: "sensevoice-onnx", path: "", runner_path: "builtin", size_mb: 230, source: "内置", ready: true },
-        voco.local_asr.LocalAsrModel { id: "m1", name: "Paraformer", engine: "paraformer", path: "/tmp/p.gguf", runner_path: "/tmp/c", size_mb: 122, source: "Sip", ready: true },
+        voco.local_asr.LocalAsrModel { id: "m0", name: "SenseVoice", engine: "sensevoice-onnx", path: "", runner_path: "builtin", size_mb: 230, source: "内置", note: "中英日韩粤", installed: true, downloadable: false, ready: true },
+        voco.local_asr.LocalAsrModel { id: "m1", name: "Paraformer", engine: "paraformer", path: "/tmp/p.gguf", runner_path: "/tmp/c", size_mb: 122, source: "Sip", note: "中文低延迟", installed: true, downloadable: true, ready: true },
+        voco.local_asr.LocalAsrModel { id: "m2", name: "TinyASR 英文极速", engine: "tinyasr", path: "", runner_path: "builtin", size_mb: 32, source: "可下载", note: "英文听写", installed: false, downloadable: true, ready: false },
     ]
     let shell = ui.FakeShell {}
     let text = ui.OutlineText {}
@@ -1893,12 +1921,12 @@ test "mode cards, toggle rows, and list rows are clickable across their full bou
         assert(st.cfg.asr_mode == "cloud")
     }
 
-    // 2. Local ASR model row (lm_1) — clicking left side selects model 1
+    // 2. Local ASR model row (lm_1) — clicking left side selects model 1; Download button triggers DownloadLocalAsr(2)
     st.cfg.asr_mode = "local"
     st.cfg.local_asr_id = "m0"
     scene.invalidate()
     let _ = scene.step_with(st, mut shell, text, draw)
-    let lm1_id = ui.Id.root().child("root").child("body").child("body_inner").child("voice").child("loc_sec").child("loc_card").child("lm_1")
+    let lm1_id = ui.Id.root().child("root").child("body").child("body_inner").child("voice").child("loc_sec").child("loc_card").child("lm_row_1").child("lm_1")
     if scene.rect_of(lm1_id) is .Some(rect) {
         let tape = ui.Tape { steps: [
             ui.Input.Move { x: rect.x + 12.0, y: rect.y + rect.h * 0.5 },
@@ -1910,6 +1938,21 @@ test "mode cards, toggle rows, and list rows are clickable across their full bou
             move cmds
         })
         assert(st.cfg.local_asr_id == "m1")
+    } else {
+        assert(false)
+    }
+    let dl2_id = ui.Id.root().child("root").child("body").child("body_inner").child("voice").child("loc_sec").child("loc_card").child("lm_row_2").child("lm_dl_2")
+    if scene.rect_of(dl2_id) is .Some(rect) {
+        let tape = ui.Tape { steps: [
+            ui.Input.Move { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 },
+            ui.Input.Down { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 },
+            ui.Input.Up { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 },
+        ] }
+        let _ = tape.run_with(mut scene, mut st, mut shell, text, draw, |mut s, move m, move cmds| {
+            if m is .DownloadLocalAsr(2) { s.downloading_asr_id = "m2" }
+            move cmds
+        })
+        assert(st.downloading_asr_id == "m2")
     } else {
         assert(false)
     }

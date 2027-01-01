@@ -8,7 +8,7 @@ mkdir -p "$dest"
 stage="$(mktemp -d "$dest/.voco.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Voco.app"
-mkdir -p "$app/Contents/"{MacOS,Resources,Resources/assets,Resources/SenseVoice} "$stage/Voco.iconset"
+mkdir -p "$app/Contents/"{MacOS,Resources,Resources/assets,Resources/SenseVoice,Resources/TinyASR} "$stage/Voco.iconset"
 
 cp Info.plist "$app/Contents/"
 
@@ -23,6 +23,7 @@ iconutil --convert icns "$stage/Voco.iconset" --output "$app/Contents/Resources/
 bash Native/prepare.sh
 assets="$PWD/../talpo-assets"
 cp "$assets/model.int8.onnx" "$assets/tokens.txt" "$app/Contents/Resources/SenseVoice/"
+cp "$PWD/.voco-sdk/silero_vad.onnx" "$app/Contents/Resources/TinyASR/silero_vad.onnx"
 cp assets/*-256.png "$app/Contents/Resources/assets/"
 cp -R Native/Notices "$app/Contents/Resources/"
 

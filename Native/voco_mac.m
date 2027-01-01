@@ -13,9 +13,12 @@
 #import <ImageIO/ImageIO.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <objc/runtime.h>
+#include <CommonCrypto/CommonDigest.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <zlib.h>
 #include "voco_bridge.h"
 
 static const int64_t kVocoSyntheticTag = 0x564F434F5F31LL;
@@ -1403,6 +1406,8 @@ static void voco_restore_output_mute(VocoNative *s) {
     if (self.tap) { CGEventTapEnable(self.tap, false); CFMachPortInvalidate(self.tap); self.tap = NULL; }
     if (self.tapSource) { CFRunLoopRemoveSource(CFRunLoopGetMain(), self.tapSource, kCFRunLoopCommonModes); CFRelease(self.tapSource); self.tapSource = NULL; }
     if (g_sv_handle) { voco_asr_close(g_sv_handle); g_sv_handle = NULL; }
+    voco_tinyasr_shutdown();
+    voco_cohere_shutdown();
     [self.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
     [self.audioPlayer stop];
 }
@@ -3119,4 +3124,678 @@ int32_t voco_get_status_code(void) {
     if (g_native.capturing) bits |= 8;
     if (g_native.speaking) bits |= 16;
     return bits;
+}
+
+// ---------------------------------------------------------------------------
+// Async Local ASR Runner (TinyASR / Cohere) + Streaming Model Downloader
+// ---------------------------------------------------------------------------
+static dispatch_queue_t g_local_asr_queue = nil;
+
+static NSString *voco_find_tinyasr_vad(void) {
+    NSString *res = voco_bundle_resources();
+    NSArray<NSString *> *cands = @[
+        [res stringByAppendingPathComponent:@"TinyASR/silero_vad.onnx"],
+        [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/ai.qiaomu.sip/media-core/models/tinyasr-silero-vad.onnx"],
+    ];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *p in cands) {
+        if ([fm fileExistsAtPath:p]) return p;
+    }
+    return nil;
+}
+
+void voco_local_asr_transcribe_async(
+    const char *engine,
+    const char *model_path,
+    const char *runtime_dir,
+    const char *lang,
+    const char *hotwords,
+    const char *fallback_text
+) {
+    NSString *eng = engine ? [NSString stringWithUTF8String:engine] : @"";
+    NSString *mpath = model_path ? [NSString stringWithUTF8String:model_path] : @"";
+    NSString *rtdir = runtime_dir ? [NSString stringWithUTF8String:runtime_dir] : @"";
+    NSString *lcode = lang ? [NSString stringWithUTF8String:lang] : @"zh";
+    NSString *hwords = hotwords ? [NSString stringWithUTF8String:hotwords] : @"";
+    NSString *fb = fallback_text ? [NSString stringWithUTF8String:fallback_text] : @"";
+
+    NSData *wav = nil;
+    if (g_wav_lock) {
+        [g_wav_lock lock];
+        wav = g_last_wav;
+        [g_wav_lock unlock];
+    }
+    if (!wav || wav.length <= 44 + 3200) {
+        voco_complete_cloud_asr(fb.UTF8String, "录音过短");
+        return;
+    }
+    NSData *pcm = [wav subdataWithRange:NSMakeRange(44, wav.length - 44)];
+
+    if (!g_local_asr_queue) {
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+        g_local_asr_queue = dispatch_queue_create("ai.qiaomu.voco.local_asr", attr);
+    }
+
+    dispatch_async(g_local_asr_queue, ^{
+        char out_buf[16384];
+        out_buf[0] = '\0';
+        int32_t rc = -1;
+        const int16_t *samples = (const int16_t *)pcm.bytes;
+        int32_t count = (int32_t)(pcm.length / 2);
+
+        if ([eng isEqualToString:@"tinyasr"]) {
+            NSString *vad = voco_find_tinyasr_vad();
+            if (!vad.length) {
+                voco_complete_cloud_asr(fb.UTF8String, "缺少 Silero VAD 资源");
+                return;
+            }
+            rc = voco_tinyasr_decode_pcm16(mpath.UTF8String, vad.UTF8String, lcode.UTF8String, hwords.UTF8String, samples, count, out_buf, sizeof(out_buf));
+        } else if ([eng isEqualToString:@"cohere"]) {
+            rc = voco_cohere_decode_pcm16(mpath.UTF8String, rtdir.UTF8String, lcode.UTF8String, hwords.UTF8String, samples, count, out_buf, sizeof(out_buf));
+        } else {
+            voco_complete_cloud_asr(fb.UTF8String, "不支持的离线引擎");
+            return;
+        }
+
+        if (rc > 0 && out_buf[0]) {
+            voco_complete_cloud_asr(out_buf, NULL);
+        } else if (rc == 0) {
+            voco_complete_cloud_asr(fb.UTF8String, "未识别到文字");
+        } else {
+            voco_complete_cloud_asr(fb.UTF8String, out_buf[0] ? out_buf : "本机识别失败");
+        }
+    });
+}
+
+static NSString *voco_sha256_file_hex(NSString *path) {
+    FILE *fp = fopen(path.fileSystemRepresentation, "rb");
+    if (!fp) return nil;
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    unsigned char buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        CC_SHA256_Update(&ctx, buf, (CC_LONG)n);
+    }
+    fclose(fp);
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &ctx);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        [hex appendFormat:@"%02x", digest[i]];
+    }
+    return hex;
+}
+
+static BOOL voco_gunzip_file(NSString *gzPath, NSString *outPath) {
+    gzFile gz = gzopen(gzPath.fileSystemRepresentation, "rb");
+    if (!gz) return NO;
+    FILE *out = fopen(outPath.fileSystemRepresentation, "wb");
+    if (!out) {
+        gzclose(gz);
+        return NO;
+    }
+    unsigned char buf[65536];
+    BOOL ok = YES;
+    int n;
+    while ((n = gzread(gz, buf, sizeof(buf))) > 0) {
+        if (fwrite(buf, 1, (size_t)n, out) != (size_t)n) {
+            ok = NO;
+            break;
+        }
+    }
+    if (n < 0) ok = NO;
+    if (fclose(out) != 0) ok = NO;
+    gzclose(gz);
+    if (!ok) [[NSFileManager defaultManager] removeItemAtPath:outPath error:nil];
+    return ok;
+}
+
+static NSString *voco_support_dir(void) {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Voco"];
+}
+
+static NSString *voco_find_existing_crispasr(void) {
+    NSString *home = NSHomeDirectory();
+    NSArray<NSString *> *cands = @[
+        [home stringByAppendingPathComponent:@"Library/Application Support/Voco/bin/crispasr-v0.8.54/crispasr-macos-arm64/crispasr"],
+        [home stringByAppendingPathComponent:@"Library/Application Support/Voco/bin/crispasr-v0.8.54/crispasr-macos-x86_64/crispasr"],
+        [home stringByAppendingPathComponent:@"Library/Application Support/ai.qiaomu.sip/media-core/bin/crispasr-v0.8.54/crispasr-macos-arm64/crispasr"],
+        [home stringByAppendingPathComponent:@"Library/Application Support/ai.qiaomu.subcast/bin/crispasr-v0.8.54/crispasr-macos-arm64/crispasr"],
+    ];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *p in cands) {
+        if ([fm fileExistsAtPath:p]) return p;
+    }
+    return nil;
+}
+
+static NSString *voco_find_file_recursive(NSString *dir, NSString *targetName) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDirectoryEnumerator *en = [fm enumeratorAtPath:dir];
+    for (NSString *rel in en) {
+        if ([rel.lastPathComponent isEqualToString:targetName]) {
+            NSString *full = [dir stringByAppendingPathComponent:rel];
+            BOOL isDir = NO;
+            if ([fm fileExistsAtPath:full isDirectory:&isDir] && !isDir) return full;
+        }
+    }
+    return nil;
+}
+
+static NSArray<NSArray<NSString *> *> *voco_cohere_runtime_specs(void) {
+    return @[
+        @[@"libggml-base.dylib", @"cb6b901263b342f9240f76f004cb4a010809bbcf4b0eecaea3b072142de3f099"],
+        @[@"libggml.dylib", @"0a795047538f24e5e4b65595fbf4832067445172eb3c97787cd1030956e1719c"],
+        @[@"libggml-cpu.dylib", @"adb23034ad451d8faff8a2628fba5a0aaf1ee636699436b8af88261af1d83053"],
+        @[@"libggml-metal.dylib", @"be7b53346d49643f406c58d893f050968f5270e79a6a245aa1c1727103c39811"],
+        @[@"libtranscribe.dylib", @"d10282ef3621b4eb210afa0548a9f5a353c0f6c4f51b9a89e59eef8c241cd6cf"],
+        @[@"NOTICES.txt", @"ad4daaeb00bcf649bdb2bed78078b0d69b639b1f1ea94e594b32d0583746e89"],
+    ];
+}
+
+static BOOL voco_verify_cohere_runtime_dir(NSString *dir) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSArray<NSString *> *pair in voco_cohere_runtime_specs()) {
+        NSString *p = [dir stringByAppendingPathComponent:pair[0]];
+        if (![fm fileExistsAtPath:p]) return NO;
+        NSString *got = voco_sha256_file_hex(p);
+        if (![got isEqualToString:pair[1]]) return NO;
+    }
+    return YES;
+}
+
+@interface VocoStreamDownload : NSObject <NSURLSessionDataDelegate>
+@property (nonatomic, strong) NSFileHandle *fh;
+@property (nonatomic, copy) NSString *modelId;
+@property (nonatomic, copy) NSString *label;
+@property (nonatomic) int64_t expected;
+@property (nonatomic) int64_t received;
+@property (nonatomic) int64_t lastPct;
+@property (nonatomic) double lastEmit;
+@property (nonatomic) NSInteger httpStatus;
+@property (nonatomic, strong) NSError *error;
+@property (nonatomic) BOOL done;
+@property (nonatomic, strong) dispatch_semaphore_t sem;
+@property (nonatomic) BOOL cancelled;
+@end
+
+@implementation VocoStreamDownload
+- (void)emitProgressForce:(BOOL)force {
+    double now = CACurrentMediaTime();
+    int64_t pct = (self.expected > 0) ? MIN(99, (self.received * 100) / self.expected) : -1;
+    if (!force && (now - self.lastEmit) < 0.15 && (pct < 0 || pct == self.lastPct)) return;
+    self.lastEmit = now;
+    self.lastPct = pct;
+    NSString *msg;
+    if (self.expected > 0) {
+        double gotMb = (double)self.received / 1048576.0;
+        double totMb = (double)self.expected / 1048576.0;
+        msg = [NSString stringWithFormat:@"%@ · %.1f / %.1f MB", self.label ?: @"下载中", gotMb, totMb];
+    } else if (self.received > 0) {
+        msg = [NSString stringWithFormat:@"%@ · %.1f MB", self.label ?: @"下载中", (double)self.received / 1048576.0];
+    } else {
+        msg = self.label ?: @"下载中…";
+    }
+    voco_push_event(VOCO_EV_DL_PROGRESS, self.modelId.UTF8String, msg.UTF8String, (int32_t)pct);
+}
+
+- (void)URLSession:(NSURLSession *)session
+          dataTask:(NSURLSessionDataTask *)dataTask
+didReceiveResponse:(NSURLResponse *)response
+ completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
+    (void)session;
+    if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
+        NSHTTPURLResponse *hr = (NSHTTPURLResponse *)response;
+        self.httpStatus = hr.statusCode;
+        if (hr.statusCode >= 200 && hr.statusCode < 300 && hr.expectedContentLength > 0) {
+            self.expected = hr.expectedContentLength;
+        }
+        if (hr.statusCode < 200 || hr.statusCode >= 300) {
+            completionHandler(NSURLSessionResponseCancel);
+            return;
+        }
+    }
+    if (self.cancelled) {
+        [dataTask cancel];
+        completionHandler(NSURLSessionResponseCancel);
+        return;
+    }
+    [self emitProgressForce:YES];
+    completionHandler(NSURLSessionResponseAllow);
+}
+
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask didReceiveData:(NSData *)data {
+    (void)session;
+    if (self.cancelled) {
+        [dataTask cancel];
+        return;
+    }
+    if (self.fh && data.length > 0) {
+        @try {
+            [self.fh writeData:data];
+            self.received += (int64_t)data.length;
+            [self emitProgressForce:NO];
+        } @catch (NSException *ex) {
+            self.error = [NSError errorWithDomain:@"ai.qiaomu.voco.dl" code:1 userInfo:@{NSLocalizedDescriptionKey: ex.reason ?: @"写入文件失败"}];
+            [dataTask cancel];
+        }
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    (void)session; (void)task;
+    if (!self.error && error) self.error = error;
+    self.done = YES;
+    if (self.sem) dispatch_semaphore_signal(self.sem);
+}
+@end
+
+static NSLock *g_dl_lock = nil;
+static BOOL g_dl_active = NO;
+static BOOL g_dl_cancelled = NO;
+static NSString *g_dl_model_id = nil;
+static NSURLSessionDataTask *g_dl_task = nil;
+static VocoStreamDownload *g_dl_delegate = nil;
+
+static BOOL voco_dl_is_cancelled(void) {
+    if (!g_dl_lock) return NO;
+    [g_dl_lock lock];
+    BOOL c = g_dl_cancelled;
+    [g_dl_lock unlock];
+    return c;
+}
+
+static BOOL voco_download_url_to_file(NSString *urlStr, NSString *destPath, NSString *modelId, NSString *label, int64_t fallbackSize, NSString **outErr) {
+    if (voco_dl_is_cancelled()) return NO;
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) {
+        if (outErr) *outErr = @"下载地址无效";
+        return NO;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:destPath.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm removeItemAtPath:destPath error:nil];
+    if (![fm createFileAtPath:destPath contents:nil attributes:nil]) {
+        if (outErr) *outErr = @"无法创建临时文件";
+        return NO;
+    }
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:destPath];
+    if (!fh) {
+        if (outErr) *outErr = @"无法写入临时文件";
+        return NO;
+    }
+
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.URLCache = nil;
+    cfg.HTTPCookieStorage = nil;
+    cfg.timeoutIntervalForRequest = 30;
+    cfg.timeoutIntervalForResource = 3600;
+    if (g_proxy_url.length > 0) {
+        NSURL *pu = [NSURL URLWithString:g_proxy_url];
+        if (pu.host.length > 0) {
+            NSNumber *port = pu.port ?: @7890;
+            cfg.connectionProxyDictionary = @{
+                @"HTTPEnable": @1, @"HTTPProxy": pu.host, @"HTTPPort": port,
+                @"HTTPSEnable": @1, @"HTTPSProxy": pu.host, @"HTTPSPort": port,
+            };
+        }
+    }
+
+    VocoStreamDownload *del = [[VocoStreamDownload alloc] init];
+    del.fh = fh;
+    del.modelId = modelId;
+    del.label = label;
+    del.expected = fallbackSize;
+    del.lastPct = -1;
+    del.sem = dispatch_semaphore_create(0);
+
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg delegate:del delegateQueue:nil];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    [req setValue:@"Voco/1.0 (macOS)" forHTTPHeaderField:@"User-Agent"];
+    NSURLSessionDataTask *task = [session dataTaskWithRequest:req];
+
+    [g_dl_lock lock];
+    if (g_dl_cancelled) {
+        [g_dl_lock unlock];
+        [fh closeFile];
+        [fm removeItemAtPath:destPath error:nil];
+        [session invalidateAndCancel];
+        return NO;
+    }
+    g_dl_task = task;
+    g_dl_delegate = del;
+    [g_dl_lock unlock];
+
+    [task resume];
+    dispatch_semaphore_wait(del.sem, DISPATCH_TIME_FOREVER);
+
+    [g_dl_lock lock];
+    g_dl_task = nil;
+    g_dl_delegate = nil;
+    [g_dl_lock unlock];
+
+    [fh synchronizeFile];
+    [fh closeFile];
+    [session finishTasksAndInvalidate];
+
+    if (voco_dl_is_cancelled() || del.cancelled) {
+        [fm removeItemAtPath:destPath error:nil];
+        return NO;
+    }
+    if (del.httpStatus < 200 || del.httpStatus >= 300 || del.error) {
+        [fm removeItemAtPath:destPath error:nil];
+        if (outErr) {
+            if (del.httpStatus >= 400) {
+                *outErr = [NSString stringWithFormat:@"下载返回 HTTP %ld", (long)del.httpStatus];
+            } else {
+                *outErr = del.error.localizedDescription ?: @"下载失败";
+            }
+        }
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL voco_download_mirrors(NSArray<NSString *> *urls, NSString *destPath, NSString *modelId, NSString *label, int64_t fallbackSize, NSString **outErr) {
+    NSString *lastErr = @"下载失败";
+    for (NSString *u in urls) {
+        if (voco_dl_is_cancelled()) return NO;
+        NSString *err = nil;
+        if (voco_download_url_to_file(u, destPath, modelId, label, fallbackSize, &err)) {
+            return YES;
+        }
+        if (err.length > 0) lastErr = err;
+    }
+    if (outErr) *outErr = lastErr;
+    return NO;
+}
+
+static BOOL voco_ensure_crispasr_runtime(NSString *modelId, NSString **outErr) {
+    if (voco_find_existing_crispasr().length > 0) return YES;
+    NSString *asset =
+#if defined(__arm64__) || defined(__aarch64__)
+        @"crispasr-macos-arm64.tar.gz";
+#else
+        @"crispasr-macos-x86_64.tar.gz";
+#endif
+    NSString *binRoot = [voco_support_dir() stringByAppendingPathComponent:@"bin"];
+    NSString *archive = [binRoot stringByAppendingPathComponent:asset];
+    NSString *destDir = [binRoot stringByAppendingPathComponent:@"crispasr-v0.8.54"];
+    NSString *url = [NSString stringWithFormat:@"https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.54/%@", asset];
+    voco_push_event(VOCO_EV_DL_PROGRESS, modelId.UTF8String, "下载 CrispASR 运行组件…", 0);
+    if (!voco_download_url_to_file(url, archive, modelId, @"下载 CrispASR 组件", 20 * 1048576, outErr)) {
+        return NO;
+    }
+    voco_push_event(VOCO_EV_DL_PROGRESS, modelId.UTF8String, "解压 CrispASR 组件…", -1);
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm removeItemAtPath:destDir error:nil];
+    [fm createDirectoryAtPath:destDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+    NSTask *tar = [[NSTask alloc] init];
+    tar.executableURL = [NSURL fileURLWithPath:@"/usr/bin/tar"];
+    tar.arguments = @[@"-xzf", archive, @"-C", destDir];
+    NSError *terr = nil;
+    if (![tar launchAndReturnError:&terr]) {
+        [fm removeItemAtPath:archive error:nil];
+        if (outErr) *outErr = @"解压 CrispASR 组件失败";
+        return NO;
+    }
+    [tar waitUntilExit];
+    [fm removeItemAtPath:archive error:nil];
+    if (tar.terminationStatus != 0) {
+        if (outErr) *outErr = @"CrispASR 组件解压出错";
+        return NO;
+    }
+    NSString *bin = voco_find_file_recursive(destDir, @"crispasr");
+    if (!bin.length) {
+        if (outErr) *outErr = @"CrispASR 安装不完整";
+        return NO;
+    }
+    chmod(bin.fileSystemRepresentation, 0755);
+    return YES;
+}
+
+static BOOL voco_ensure_cohere_runtime(NSString *modelId, NSString **outErr) {
+    NSString *vocoRt = [voco_support_dir() stringByAppendingPathComponent:@"engines/cohere-macos-arm64-v0.6.0"];
+    NSString *sipRt = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/ai.qiaomu.sip/engines/cohere-macos-arm64-v0.6.0"];
+    if (voco_verify_cohere_runtime_dir(vocoRt) || voco_verify_cohere_runtime_dir(sipRt)) {
+        return YES;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:vocoRt withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSArray<NSString *> *pair in voco_cohere_runtime_specs()) {
+        if (voco_dl_is_cancelled()) return NO;
+        NSString *name = pair[0];
+        NSString *sha = pair[1];
+        NSString *dest = [vocoRt stringByAppendingPathComponent:name];
+        if ([fm fileExistsAtPath:dest] && [voco_sha256_file_hex(dest) isEqualToString:sha]) {
+            continue;
+        }
+        NSString *tmp = [dest stringByAppendingString:@".part"];
+        NSArray<NSString *> *urls = @[
+            [NSString stringWithFormat:@"https://cdn.jsdelivr.net/gh/joeseesun/sip@v0.3.1/ext/sip-native/assets/transcribe-macos-arm64/%@", name],
+            [NSString stringWithFormat:@"https://raw.githubusercontent.com/joeseesun/sip/v0.3.1/ext/sip-native/assets/transcribe-macos-arm64/%@", name],
+        ];
+        NSString *lbl = [NSString stringWithFormat:@"下载 Cohere 组件 (%@)", name];
+        if (!voco_download_mirrors(urls, tmp, modelId, lbl, 0, outErr)) {
+            [fm removeItemAtPath:tmp error:nil];
+            return NO;
+        }
+        NSString *got = voco_sha256_file_hex(tmp);
+        if (![got isEqualToString:sha]) {
+            [fm removeItemAtPath:tmp error:nil];
+            if (outErr) *outErr = [NSString stringWithFormat:@"Cohere 组件 %@ 校验失败", name];
+            return NO;
+        }
+        [fm removeItemAtPath:dest error:nil];
+        [fm moveItemAtPath:tmp toPath:dest error:nil];
+    }
+    return YES;
+}
+
+static NSString *voco_find_existing_cohere_model(void) {
+    NSString *home = NSHomeDirectory();
+    NSArray<NSString *> *cands = @[
+        [voco_support_dir() stringByAppendingPathComponent:@"models/cohere-transcribe-2.0-nano-Q8_0.gguf"],
+        [home stringByAppendingPathComponent:@"Library/Application Support/ai.qiaomu.sip/media-core/models/cohere-transcribe-2.0-nano-Q8_0.gguf"],
+        [home stringByAppendingPathComponent:@"Library/Application Support/ai.qiaomu.sip/models/cohere-transcribe-2.0-nano-Q8_0.gguf"],
+        [home stringByAppendingPathComponent:@"Library/Application Support/Zap/models/cohere-transcribe-2.0-nano-Q8_0.gguf"],
+    ];
+    NSString *expectedSha = @"2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89";
+    for (NSString *p in cands) {
+        if (voco_file_magic_ok(p.UTF8String, "cohere")) {
+            if ([voco_sha256_file_hex(p) isEqualToString:expectedSha]) return p;
+        }
+    }
+    return nil;
+}
+
+static NSString *voco_find_existing_gguf(NSString *fname, const char *engine) {
+    NSString *home = NSHomeDirectory();
+    NSArray<NSString *> *dirs = @[
+        [voco_support_dir() stringByAppendingPathComponent:@"models"],
+        [home stringByAppendingPathComponent:@"Library/Application Support/ai.qiaomu.sip/media-core/models"],
+        [home stringByAppendingPathComponent:@"Library/Application Support/ai.qiaomu.subcast/models"],
+        [home stringByAppendingPathComponent:@"Library/Application Support/Rockshot/Models/ASR"],
+        [home stringByAppendingPathComponent:@"Library/Application Support/Screen Studio/models"],
+    ];
+    for (NSString *d in dirs) {
+        NSString *p = [d stringByAppendingPathComponent:fname];
+        if (voco_file_magic_ok(p.UTF8String, engine)) return p;
+    }
+    return nil;
+}
+
+int32_t voco_asr_download_start(const char *model_id) {
+    if (!model_id || !model_id[0]) return 0;
+    if (!g_dl_lock) g_dl_lock = [[NSLock alloc] init];
+    [g_dl_lock lock];
+    if (g_dl_active) {
+        [g_dl_lock unlock];
+        return 0;
+    }
+    g_dl_active = YES;
+    g_dl_cancelled = NO;
+    g_dl_model_id = [NSString stringWithUTF8String:model_id];
+    NSString *mid = g_dl_model_id;
+    [g_dl_lock unlock];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *modelsDir = [voco_support_dir() stringByAppendingPathComponent:@"models"];
+        [fm createDirectoryAtPath:modelsDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+        NSString *err = nil;
+        NSString *finalPath = nil;
+        BOOL ok = NO;
+
+        if ([mid isEqualToString:@"tinyasr-zh"] || [mid isEqualToString:@"tinyasr-en"]) {
+            BOOL isZh = [mid isEqualToString:@"tinyasr-zh"];
+            NSString *remote = isZh ? @"models/zh.tzf.gz" : @"models/en-ru-uk.tzf.gz";
+            NSString *fname = isZh ? @"tinyasr-zh.tzf" : @"tinyasr-en.tzf";
+            NSString *dest = [modelsDir stringByAppendingPathComponent:fname];
+            NSString *gzPart = [dest stringByAppendingString:@".gz.part"];
+            NSString *tzfPart = [dest stringByAppendingString:@".part"];
+            NSArray<NSString *> *urls = @[
+                [NSString stringWithFormat:@"https://hf-mirror.com/TelegramMessenger/TinyASR/resolve/main/%@", remote],
+                [NSString stringWithFormat:@"https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/%@", remote],
+            ];
+            NSString *lbl = isZh ? @"下载 TinyASR 中文" : @"下载 TinyASR 英文";
+            int64_t est = isZh ? (36LL * 1048576) : (32LL * 1048576);
+            if (voco_download_mirrors(urls, gzPart, mid, lbl, est, &err)) {
+                voco_push_event(VOCO_EV_DL_PROGRESS, mid.UTF8String, "解压模型中…", -1);
+                if (voco_gunzip_file(gzPart, tzfPart) && voco_file_magic_ok(tzfPart.UTF8String, "tinyasr")) {
+                    [fm removeItemAtPath:dest error:nil];
+                    if ([fm moveItemAtPath:tzfPart toPath:dest error:nil]) {
+                        finalPath = dest;
+                        ok = YES;
+                    } else {
+                        err = @"保存模型文件失败";
+                    }
+                } else {
+                    [fm removeItemAtPath:tzfPart error:nil];
+                    err = @"TinyASR 模型解压或校验失败";
+                }
+                [fm removeItemAtPath:gzPart error:nil];
+            }
+        } else if ([mid isEqualToString:@"paraformer"] || [mid isEqualToString:@"qwen3-asr-q4"] || [mid isEqualToString:@"qwen3-asr"]) {
+            NSString *repo, *fname, *lbl;
+            const char *eng;
+            int64_t est;
+            if ([mid isEqualToString:@"paraformer"]) {
+                repo = @"cstr/paraformer-zh-GGUF";
+                fname = @"paraformer-zh-q4_k.gguf";
+                lbl = @"下载 Paraformer 中文";
+                eng = "paraformer";
+                est = 123LL * 1048576;
+            } else if ([mid isEqualToString:@"qwen3-asr-q4"]) {
+                repo = @"cstr/qwen3-asr-0.6b-GGUF";
+                fname = @"qwen3-asr-0.6b-q4_k.gguf";
+                lbl = @"下载 Qwen3-ASR Q4";
+                eng = "qwen3";
+                est = 500LL * 1048576;
+            } else {
+                repo = @"cstr/qwen3-asr-0.6b-GGUF";
+                fname = @"qwen3-asr-0.6b-q8_0.gguf";
+                lbl = @"下载 Qwen3-ASR Q8";
+                eng = "qwen3";
+                est = 960LL * 1048576;
+            }
+            if (voco_ensure_crispasr_runtime(mid, &err)) {
+                NSString *existing = voco_find_existing_gguf(fname, eng);
+                if (existing.length > 0) {
+                    finalPath = existing;
+                    ok = YES;
+                } else {
+                    NSString *dest = [modelsDir stringByAppendingPathComponent:fname];
+                    NSString *part = [dest stringByAppendingString:@".part"];
+                    NSArray<NSString *> *urls = @[
+                        [NSString stringWithFormat:@"https://hf-mirror.com/%@/resolve/main/%@", repo, fname],
+                        [NSString stringWithFormat:@"https://huggingface.co/%@/resolve/main/%@", repo, fname],
+                    ];
+                    if (voco_download_mirrors(urls, part, mid, lbl, est, &err)) {
+                        voco_push_event(VOCO_EV_DL_PROGRESS, mid.UTF8String, "校验模型中…", 99);
+                        if (voco_file_magic_ok(part.UTF8String, eng)) {
+                            [fm removeItemAtPath:dest error:nil];
+                            if ([fm moveItemAtPath:part toPath:dest error:nil]) {
+                                finalPath = dest;
+                                ok = YES;
+                            } else {
+                                err = @"保存模型文件失败";
+                            }
+                        } else {
+                            [fm removeItemAtPath:part error:nil];
+                            err = @"模型文件校验失败";
+                        }
+                    }
+                }
+            }
+        } else if ([mid isEqualToString:@"cohere-transcribe-2.0-nano"]) {
+            if (voco_ensure_cohere_runtime(mid, &err)) {
+                NSString *existing = voco_find_existing_cohere_model();
+                if (existing.length > 0) {
+                    finalPath = existing;
+                    ok = YES;
+                } else {
+                    NSString *fname = @"cohere-transcribe-2.0-nano-Q8_0.gguf";
+                    NSString *expectedSha = @"2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89";
+                    NSString *dest = [modelsDir stringByAppendingPathComponent:fname];
+                    NSString *part = [dest stringByAppendingString:@".part"];
+                    NSArray<NSString *> *urls = @[
+                        [NSString stringWithFormat:@"https://hf-mirror.com/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/main/%@", fname],
+                        [NSString stringWithFormat:@"https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/main/%@", fname],
+                    ];
+                    if (voco_download_mirrors(urls, part, mid, @"下载 Cohere Nano", 527797280LL, &err)) {
+                        voco_push_event(VOCO_EV_DL_PROGRESS, mid.UTF8String, "校验 Cohere 模型…", 99);
+                        if (voco_file_magic_ok(part.UTF8String, "cohere") &&
+                            [voco_sha256_file_hex(part) isEqualToString:expectedSha]) {
+                            [fm removeItemAtPath:dest error:nil];
+                            if ([fm moveItemAtPath:part toPath:dest error:nil]) {
+                                finalPath = dest;
+                                ok = YES;
+                            } else {
+                                err = @"保存模型文件失败";
+                            }
+                        } else {
+                            [fm removeItemAtPath:part error:nil];
+                            err = @"Cohere 模型校验失败";
+                        }
+                    }
+                }
+            }
+        } else {
+            err = @"不支持下载此模型";
+        }
+
+        BOOL wasCancelled = voco_dl_is_cancelled();
+        [g_dl_lock lock];
+        g_dl_active = NO;
+        g_dl_cancelled = NO;
+        g_dl_model_id = nil;
+        g_dl_task = nil;
+        g_dl_delegate = nil;
+        [g_dl_lock unlock];
+
+        if (wasCancelled) {
+            voco_push_event(VOCO_EV_DL_DONE, mid.UTF8String, "已取消下载", 2);
+        } else if (ok) {
+            voco_push_event(VOCO_EV_DL_DONE, mid.UTF8String, (finalPath ?: @"").UTF8String, 1);
+        } else {
+            voco_push_event(VOCO_EV_DL_DONE, mid.UTF8String, (err ?: @"下载失败").UTF8String, 0);
+        }
+    });
+    return 1;
+}
+
+void voco_asr_download_cancel(const char *model_id) {
+    (void)model_id;
+    if (!g_dl_lock) return;
+    [g_dl_lock lock];
+    if (g_dl_active) {
+        g_dl_cancelled = YES;
+        if (g_dl_delegate) g_dl_delegate.cancelled = YES;
+        if (g_dl_task) [g_dl_task cancel];
+    }
+    [g_dl_lock unlock];
 }

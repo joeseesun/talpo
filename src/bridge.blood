@@ -17,6 +17,8 @@ pub const EV_PERMS_CHANGED: i32 = 13
 pub const EV_CLEAR_HISTORY: i32 = 14
 pub const EV_SET_HOTKEY: i32 = 15
 pub const EV_RETRY_LAST: i32 = 16
+pub const EV_DL_PROGRESS: i32 = 17
+pub const EV_DL_DONE: i32 = 18
 
 pub extern service VocoMac {
     fn ping() -> i32 = "voco_mac_ping"
@@ -107,6 +109,17 @@ pub extern service VocoMac {
     fn resource_dir(@ptr out_path: [u8], out_cap: i32) -> i32 = "voco_resource_dir"
     fn load_png_rgba(png_path: std.ffi.CStr, @ptr out_rgba: [u8], max_bytes: i32, mut out_w: i32, mut out_h: i32) -> i32 = "voco_load_png_rgba"
     fn get_status_code() -> i32 = "voco_get_status_code"
+    fn local_asr_transcribe_async(
+        engine: std.ffi.CStr,
+        model_path: std.ffi.CStr,
+        runtime_dir: std.ffi.CStr,
+        lang: std.ffi.CStr,
+        hotwords: std.ffi.CStr,
+        fallback_text: std.ffi.CStr,
+    ) = "voco_local_asr_transcribe_async"
+    fn asr_download_start(model_id: std.ffi.CStr) -> i32 = "voco_asr_download_start"
+    fn asr_download_cancel(model_id: std.ffi.CStr) = "voco_asr_download_cancel"
+    fn file_magic_ok(path: std.ffi.CStr, engine: std.ffi.CStr) -> i32 = "voco_file_magic_ok"
 }
 
 pub fn with_cstr(s: str, f: |std.ffi.CStr| -> ()) {
@@ -256,4 +269,44 @@ pub fn pick_executable() -> str needs { VocoMac } {
     let buf: Vec<u8> = Vec.filled(2048, 0)
     let n = VocoMac.pick_executable(buf.view_of(), 2048)
     buf_to_str(buf.view_of(), n)
+}
+
+pub fn local_asr_transcribe_async(engine: str, model_path: str, runtime_dir: str, lang: str, hotwords: str, fallback_text: str) needs { VocoMac } {
+    with_cstr(engine) { ec =>
+        with_cstr(model_path) { mc =>
+            with_cstr(runtime_dir) { rc =>
+                with_cstr(lang) { lc =>
+                    with_cstr(hotwords) { hc =>
+                        with_cstr(fallback_text) { fc =>
+                            VocoMac.local_asr_transcribe_async(ec, mc, rc, lc, hc, fc)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn asr_download_start(model_id: str) -> bool needs { VocoMac } {
+    let ok = false
+    with_cstr(model_id) { cs =>
+        ok = VocoMac.asr_download_start(cs) != 0
+    }
+    ok
+}
+
+pub fn asr_download_cancel(model_id: str) needs { VocoMac } {
+    with_cstr(model_id) { cs =>
+        VocoMac.asr_download_cancel(cs)
+    }
+}
+
+pub fn file_magic_ok(path: str, engine: str) -> bool needs { VocoMac } {
+    let ok = false
+    with_cstr(path) { pc =>
+        with_cstr(engine) { ec =>
+            ok = VocoMac.file_magic_ok(pc, ec) != 0
+        }
+    }
+    ok
 }

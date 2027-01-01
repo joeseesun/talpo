@@ -11,7 +11,7 @@ Package {
         symbols: ["voco_*"]
         macos: Link {
             c_sources: ["native/voco_mac.m", "native/voco_asr.c"]
-            include_dirs: ["native", "Native"]
+            include_dirs: ["native", "Native", "Native/tinyasr/include"]
             c_flags: ["-std=c23", "-fobjc-arc"]
             frameworks: [
                 "AppKit",
@@ -41,6 +41,8 @@ Package {
                 "kissfft-float",
                 "ssentencepiece_core",
                 "onnxruntime",
+                "tinyasr",
+                "z",
             ]
             lib_dirs: [".voco-sdk/lib"]
         }

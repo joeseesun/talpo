@@ -120,6 +120,8 @@ pub enum Msg {
     SetAsrModeCloud(bool)
     ScanLocalAsr
     SelectLocalAsr(u64)
+    DownloadLocalAsr(u64)
+    CancelLocalAsrDownload
     SelectAsrProvider(u64)
     PasteAsrKey
     ToggleAsrProofread
@@ -213,6 +215,9 @@ pub struct AppState {
     pub llm_status: str = ""
     pub asr_status: str = ""
     pub local_asr_status: str = ""
+    pub downloading_asr_id: str = ""
+    pub downloading_asr_pct: i32 = -1
+    pub downloading_asr_msg: str = ""
     pub tts_status: str = ""
     pub copied_install_idx: u64 = 999
     pub copied_install_ticks: u64 = 0

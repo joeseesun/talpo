@@ -26,4 +26,26 @@ if [[ ! -f "$sdk/lib/libsherpa-onnx-c-api.a" ]]; then
   mkdir -p "$sdk"
   tar xjf "$assets/sherpa-static.tbz" -C "$sdk" --strip-components 1
 fi
-echo "Prepared .voco-sdk and verified SenseVoice assets in $assets"
+
+# Build TinyASR static library when missing or out of date
+tiny_dir="$root/Native/tinyasr"
+tiny_lib="$sdk/lib/libtinyasr.a"
+need_tiny=0
+if [[ ! -f "$tiny_lib" ]]; then
+  need_tiny=1
+elif find "$tiny_dir/src" "$tiny_dir/include" "$tiny_dir/Cargo.toml" -newer "$tiny_lib" | grep -q .; then
+  need_tiny=1
+fi
+if [[ "$need_tiny" -eq 1 ]]; then
+  cargo build --manifest-path "$tiny_dir/Cargo.toml" --release --features "std,c-api"
+  cp "$tiny_dir/target/release/libtinyasr.a" "$tiny_lib"
+fi
+
+# Decompress bundled Silero VAD for TinyASR
+vad_gz="$root/assets/tinyasr/silero_vad.onnx.gz"
+vad_out="$sdk/silero_vad.onnx"
+if [[ -f "$vad_gz" && ( ! -f "$vad_out" || "$vad_gz" -nt "$vad_out" ) ]]; then
+  gzip -dc "$vad_gz" > "$vad_out.part"
+  mv "$vad_out.part" "$vad_out"
+fi
+echo "Prepared .voco-sdk (SherpaONNX + TinyASR) and verified assets in $assets"

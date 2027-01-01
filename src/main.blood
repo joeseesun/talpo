@@ -421,32 +421,97 @@ fn handle_native_events(mut s: AppState) needs { voco.bridge.VocoMac, std.sys.En
                     }
                 }
             }
+        } else if kind == voco.bridge.EV_DL_PROGRESS {
+            let alen = 0i32
+            for i in 0..256u64 { if a_buf[i] == 0 { alen = i.to_i32(); break } }
+            let blen = 0i32
+            for i in 0..1024u64 { if b_buf[i] == 0 { blen = i.to_i32(); break } }
+            let mid = voco.bridge.buf_to_str(a_buf.view_of(), alen)
+            let msg = voco.bridge.buf_to_str(b_buf.view_of(), blen)
+            if s.downloading_asr_id == mid || s.downloading_asr_id.is_empty() {
+                s.downloading_asr_id = mid
+                s.downloading_asr_pct = int_v
+                s.downloading_asr_msg = msg
+            }
+        } else if kind == voco.bridge.EV_DL_DONE {
+            let alen = 0i32
+            for i in 0..256u64 { if a_buf[i] == 0 { alen = i.to_i32(); break } }
+            let blen = 0i32
+            for i in 0..1024u64 { if b_buf[i] == 0 { blen = i.to_i32(); break } }
+            let mid = voco.bridge.buf_to_str(a_buf.view_of(), alen)
+            let detail = voco.bridge.buf_to_str(b_buf.view_of(), blen)
+            s.downloading_asr_id = ""
+            s.downloading_asr_pct = -1
+            s.downloading_asr_msg = ""
+            if int_v == 1 {
+                s.local_asr_models = voco.local_asr.scan_local_asr_models(s.res_dir, s.sv_ready)
+                let activated = false
+                for i in 0..s.local_asr_models.len() {
+                    let m = s.local_asr_models[i]
+                    if m.id == mid && m.ready {
+                        s.cfg.asr_mode = "local"
+                        s.cfg.local_asr_id = m.id.clone()
+                        s.cfg.local_asr_path = m.path.clone()
+                        s.cfg.local_asr_engine = m.engine.clone()
+                        s.cfg.asr_model = m.name.clone()
+                        let _ = voco.config.save(s.cfg)
+                        sync_native(s)
+                        s.local_asr_status = "✓ 已下载并启用 ${m.name}"
+                        activated = true
+                        break
+                    }
+                }
+                if !activated {
+                    s.local_asr_status = "✓ 下载完成，请点击「扫描本机」刷新"
+                }
+            } else if int_v == 2 {
+                s.local_asr_status = "已取消下载"
+            } else {
+                s.local_asr_status = if detail.is_empty() { "下载失败" } else { detail }
+            }
         } else if kind == voco.bridge.EV_CLOUD_ASR_REQ {
             let alen = 0i32
             for i in 0..16_384u64 { if a_buf[i] == 0 { alen = i.to_i32(); break } }
             let fallback_txt = voco.bridge.buf_to_str(a_buf.view_of(), alen)
-            let wav_buf: Vec<u8> = Vec.filled(4_000_000, 0)
-            let wav_len = 0i32
-            voco.bridge.VocoMac.get_last_wav(wav_buf.view_of(), 4_000_000, mut wav_len)
-            if s.cfg.asr_mode != "cloud" && !s.cfg.local_asr_path.is_empty() && wav_len > 44 {
+            if s.cfg.asr_mode != "cloud" && !s.cfg.local_asr_path.is_empty() {
                 let runner = ""
+                let eng = s.cfg.local_asr_engine.clone()
+                let mpath = s.cfg.local_asr_path.clone()
                 for i in 0..s.local_asr_models.len() {
                     if s.local_asr_models[i].id == s.cfg.local_asr_id {
                         runner = s.local_asr_models[i].runner_path.clone()
+                        eng = s.local_asr_models[i].engine.clone()
+                        if !s.local_asr_models[i].path.is_empty() {
+                            mpath = s.local_asr_models[i].path.clone()
+                        }
                         break
                     }
                 }
-                let wav_slice: Vec<u8> = Vec.with_capacity<u8>(wav_len.to_u64())
-                for i in 0..wav_len.to_u64() { wav_slice.push(wav_buf[i]) }
-                match voco.local_asr.transcribe_local_external(s.cfg.local_asr_engine, s.cfg.local_asr_path, runner, wav_slice.view_of(), s.cfg.dictation_lang, s.cfg.asr_terms) {
-                    .Ok(txt) => voco.bridge.with_cstr(txt) { tc => voco.bridge.VocoMac.complete_cloud_asr(tc, c"") }
-                    .Err(err) => {
-                        voco.bridge.with_cstr(fallback_txt) { fc =>
-                            voco.bridge.with_cstr(err) { ec => voco.bridge.VocoMac.complete_cloud_asr(fc, ec) }
+                if eng == "tinyasr" || eng == "cohere" {
+                    voco.bridge.local_asr_transcribe_async(eng, mpath, runner, s.cfg.dictation_lang, s.cfg.asr_terms, fallback_txt)
+                    continue
+                }
+                let wav_buf: Vec<u8> = Vec.filled(4_000_000, 0)
+                let wav_len = 0i32
+                voco.bridge.VocoMac.get_last_wav(wav_buf.view_of(), 4_000_000, mut wav_len)
+                if wav_len > 44 {
+                    let wav_slice: Vec<u8> = Vec.with_capacity<u8>(wav_len.to_u64())
+                    for i in 0..wav_len.to_u64() { wav_slice.push(wav_buf[i]) }
+                    match voco.local_asr.transcribe_local_external(eng, mpath, runner, wav_slice.view_of(), s.cfg.dictation_lang, s.cfg.asr_terms) {
+                        .Ok(txt) => voco.bridge.with_cstr(txt) { tc => voco.bridge.VocoMac.complete_cloud_asr(tc, c"") }
+                        .Err(err) => {
+                            voco.bridge.with_cstr(fallback_txt) { fc =>
+                                voco.bridge.with_cstr(err) { ec => voco.bridge.VocoMac.complete_cloud_asr(fc, ec) }
+                            }
                         }
                     }
+                } else {
+                    voco.bridge.with_cstr(fallback_txt) { fc => voco.bridge.VocoMac.complete_cloud_asr(fc, c"录音过短") }
                 }
             } else {
+                let wav_buf: Vec<u8> = Vec.filled(4_000_000, 0)
+                let wav_len = 0i32
+                voco.bridge.VocoMac.get_last_wav(wav_buf.view_of(), 4_000_000, mut wav_len)
                 let pid = s.cfg.asr_provider
                 let (base, proto, preset_model) = match voco.presets.find_asr_preset(pid) {
                     .Some(p) => (p.base_url.clone(), p.protocol.clone(), p.model.clone())
@@ -1049,7 +1114,11 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .ScanLocalAsr => {
             s.local_asr_models = voco.local_asr.scan_local_asr_models(s.res_dir, s.sv_ready)
-            s.local_asr_status = "✓ 已扫描到 ${s.local_asr_models.len()} 个本机模型"
+            let ready_cnt = 0u64
+            for i in 0..s.local_asr_models.len() {
+                if s.local_asr_models[i].ready { ready_cnt += 1 }
+            }
+            s.local_asr_status = "✓ 已扫描，${ready_cnt}/${s.local_asr_models.len()} 个模型可用"
         }
         .SelectLocalAsr(i) => {
             if i < s.local_asr_models.len() {
@@ -1063,7 +1132,40 @@ fn on_msg(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                     let _ = voco.config.save(s.cfg)
                     sync_native(s)
                     s.local_asr_status = "✓ 已切换为 ${m.name}"
+                } else if m.downloadable {
+                    if !s.downloading_asr_id.is_empty() {
+                        s.local_asr_status = "正在下载其他模型，请稍候或先取消"
+                    } else if voco.bridge.asr_download_start(m.id) {
+                        s.downloading_asr_id = m.id.clone()
+                        s.downloading_asr_pct = 0
+                        s.downloading_asr_msg = "准备下载…"
+                        s.local_asr_status = ""
+                    } else {
+                        s.local_asr_status = "无法启动下载"
+                    }
                 }
+            }
+        }
+        .DownloadLocalAsr(i) => {
+            if i < s.local_asr_models.len() {
+                let m = s.local_asr_models[i]
+                if !s.downloading_asr_id.is_empty() {
+                    s.local_asr_status = "正在下载其他模型，请稍候或先取消"
+                } else if m.downloadable {
+                    if voco.bridge.asr_download_start(m.id) {
+                        s.downloading_asr_id = m.id.clone()
+                        s.downloading_asr_pct = 0
+                        s.downloading_asr_msg = "准备下载…"
+                        s.local_asr_status = ""
+                    } else {
+                        s.local_asr_status = "无法启动下载"
+                    }
+                }
+            }
+        }
+        .CancelLocalAsrDownload => {
+            if !s.downloading_asr_id.is_empty() {
+                voco.bridge.asr_download_cancel(s.downloading_asr_id)
             }
         }
         .SelectLlmProvider(i) => {
@@ -1437,6 +1539,25 @@ pub fn main() -> u8 {
         state.has_ax = (bits & 2) != 0
         state.sv_ready = (bits & 4) != 0
 
+        state.local_asr_models = voco.local_asr.scan_local_asr_models(state.res_dir, state.sv_ready)
+        let norm_id = voco.local_asr.normalize_local_asr_id(state.cfg.local_asr_id)
+        state.cfg.local_asr_id = norm_id.clone()
+        let matched_saved = false
+        for i in 0..state.local_asr_models.len() {
+            let m = state.local_asr_models[i]
+            if m.id == norm_id && (m.ready || m.id == "sensevoice-builtin" || m.id == "apple") {
+                state.cfg.local_asr_path = m.path.clone()
+                state.cfg.local_asr_engine = m.engine.clone()
+                matched_saved = true
+                break
+            }
+        }
+        if !matched_saved && state.cfg.asr_mode != "cloud" {
+            state.cfg.local_asr_id = "sensevoice-builtin"
+            state.cfg.local_asr_path = "${state.res_dir}/SenseVoice/model.int8.onnx"
+            state.cfg.local_asr_engine = "sensevoice-onnx"
+        }
+
         voco.bridge.VocoMac.init_runtime(sh.host_handle())
         voco.bridge.VocoMac.set_window_theme(if init_dark { 1 } else { 0 })
         sync_native(state)
@@ -1445,7 +1566,6 @@ pub fn main() -> u8 {
         if state.tab is .Models || state.cfg.default_provider.starts_with("cli-") {
             state.agents = voco.agents.scan_agents(state.cfg)
         }
-        state.local_asr_models = voco.local_asr.scan_local_asr_models(state.res_dir, state.sv_ready)
 
         let scene = ui.Scene.new<Msg>(520.0, 700.0)
         ui.dispatch_with(mut scene, mut state, .Tick, voco.ui_views.draw, |mut s, move m, move cmds| {

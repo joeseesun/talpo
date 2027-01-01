@@ -7,3 +7,4 @@ build/
 *.part
 local-sign.p12
 *.zip
+Native/tinyasr/target/

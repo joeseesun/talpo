@@ -26,11 +26,26 @@ extern "C" {
 #define VOCO_EV_CLEAR_HISTORY   14
 #define VOCO_EV_SET_HOTKEY      15
 #define VOCO_EV_RETRY_LAST      16
+#define VOCO_EV_DL_PROGRESS     17
+#define VOCO_EV_DL_DONE         18
 
-// SenseVoice local ASR wrapper (native/voco_asr.c)
+// Local ASR wrappers (native/voco_asr.c)
 const void *voco_asr_open(const char *model_path, const char *tokens_path, const char *language);
 int32_t voco_asr_decode_pcm16(const void *handle, const int16_t *audio, int32_t count, char *out_buf, int32_t out_cap);
 void voco_asr_close(const void *handle);
+
+int32_t voco_tinyasr_decode_pcm16(const char *model_path, const char *vad_path, const char *lang, const char *hotwords, const int16_t *audio, int32_t count, char *out_buf, int32_t out_cap);
+void voco_tinyasr_shutdown(void);
+
+int32_t voco_cohere_decode_pcm16(const char *model_path, const char *runtime_dir, const char *lang, const char *hotwords, const int16_t *audio, int32_t count, char *out_buf, int32_t out_cap);
+void voco_cohere_shutdown(void);
+
+int32_t voco_file_magic_ok(const char *path, const char *engine);
+
+// Async local ASR & model downloads (native/voco_mac.m)
+void voco_local_asr_transcribe_async(const char *engine, const char *model_path, const char *runtime_dir, const char *lang, const char *hotwords, const char *fallback_text);
+int32_t voco_asr_download_start(const char *model_id);
+void voco_asr_download_cancel(const char *model_id);
 
 // Runtime lifecycle
 int32_t voco_mac_ping(void);
